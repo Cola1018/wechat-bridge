@@ -74,6 +74,23 @@ def ffmpeg():
         return None
 
 
+def wxgf_streams(raw):
+    """把 wxgf 拆成若干路 HEVC Annex-B 码流：每路以 VPS（00 00 00 01 40 01）开头，
+    两路之间前一路结尾是下一路的 4 字节大端长度前缀，切掉它。"""
+    vps = [m.start() for m in re.finditer(re.escape(b'\x00\x00\x00\x01\x40\x01'), raw)]
+    if not vps:
+        i = raw.find(b'\x00\x00\x00\x01')
+        return [raw[i:]] if i >= 0 else []
+    out = []
+    for n, s in enumerate(vps):
+        e = len(raw) if n + 1 == len(vps) else vps[n + 1]
+        if n + 1 < len(vps) and e - 4 > s and struct.unpack('>I', raw[e - 4:e])[0] == \
+                (vps[n + 2] - 4 if n + 2 < len(vps) else len(raw)) - e:
+            e -= 4
+        out.append(raw[s:e])
+    return out
+
+
 def to_jpg(raw, dst):
     """raw 是解出来的明文：jpg/png/gif 直接存；wxgf（微信自家 HEVC 封装）截出码流转 jpg。"""
     if raw[:3] == b'\xff\xd8\xff':
@@ -83,17 +100,34 @@ def to_jpg(raw, dst):
     elif raw[:3] == b'GIF':
         ext = '.gif'
     elif raw[:4] == b'wxgf':
-        i = raw.find(b'\x00\x00\x00\x01')
+        segs = wxgf_streams(raw)
         ff = ffmpeg()
-        if i < 0 or not ff:
+        if not segs or not ff:
             open(dst + '.wxgf', 'wb').write(raw)
             return dst + '.wxgf'
-        h = dst + '.hevc'
-        open(h, 'wb').write(raw[i:])
-        r = subprocess.run([ff, '-y', '-loglevel', 'error', '-i', h, '-frames:v', '1', '-q:v', '2', dst + '.jpg'],
-                           capture_output=True)
-        os.remove(h)
-        return dst + '.jpg' if r.returncode == 0 else None
+        # 带透明通道的图（多见于 PNG 截图）是两路独立 HEVC：一路 gray 的 Alpha 蒙版 + 一路彩色画面，
+        # 顺序不固定也不保证只有两路；跳过 gray 那路，取第一路彩色的，都判断不出来就取最大的那路。
+        h, best = dst + '.hevc', None
+        try:
+            for seg in sorted(segs, key=len, reverse=True) if len(segs) > 1 else segs:
+                open(h, 'wb').write(seg)
+                r = subprocess.run([ff, '-y', '-hide_banner', '-i', h, '-frames:v', '1', '-q:v', '2', dst + '.jpg'],
+                                   capture_output=True, text=True, errors='replace')
+                if r.returncode != 0:
+                    continue
+                gray = re.search(r'Video: hevc[^\n]*\bgray', r.stderr)
+                if not gray:
+                    return dst + '.jpg'
+                best = best or seg
+            if best is None:
+                return None
+            open(h, 'wb').write(best)  # 只有 gray 的（理论上不会有）：退回最大那路
+            r = subprocess.run([ff, '-y', '-loglevel', 'error', '-i', h, '-frames:v', '1', '-q:v', '2', dst + '.jpg'],
+                               capture_output=True)
+            return dst + '.jpg' if r.returncode == 0 else None
+        finally:
+            if os.path.exists(h):
+                os.remove(h)
     else:
         ext = '.bin'
     open(dst + ext, 'wb').write(raw)
