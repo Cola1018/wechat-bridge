@@ -1,0 +1,30 @@
+# 白名单：只收微信桥接代码。密钥(~/.murmur)、明文库、缓存、例程凭证一律不进库。
+/*
+!/.gitignore
+!/LICENSE
+!/README.md
+!/wechat.config.example.json
+!/deploy/
+!/wechat-db/
+/wechat-db/*
+!/wechat-db/*.py
+!/push/
+/push/*
+!/push/*.py
+!/push/source-mcp-wechat.json
+!/push/rw/
+/push/rw/*
+!/push/rw/package.json
+!/push/rw/package-lock.json
+!/skills/
+!/testenv/
+/testenv/*
+!/testenv/*.py
+!/testenv/cases.json
+!/testenv/README.md
+__pycache__/
+# 明确排除（防误放进白名单目录）
+profile*.json
+*.db
+plain/
+!/wxconf.py

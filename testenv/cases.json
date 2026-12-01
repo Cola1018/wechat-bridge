@@ -1,0 +1,61 @@
+{
+  "_comment": "合成测试数据，全部是假人假群假地址。t = 相对 now 的秒数（负数=过去）；sender = 发送人 username，自己写 SELF。content 写法与微信库一致：群消息会自动加「wxid:\\n」前缀；zstd=true 表示按 WCDB_CT=4 压缩存储。",
+  "self": "wxid_selftest01",
+  "contacts": [
+    {"username": "wxid_selftest01", "nick_name": "测试自己"},
+    {"username": "wxid_alice001", "nick_name": "Alice昵称", "remark": "测试Alice"},
+    {"username": "wxid_bob002", "nick_name": "测试Bob"},
+    {"username": "wxid_carol003", "nick_name": "测试Carol", "flag": 512},
+    {"username": "10001@chatroom", "nick_name": "测试开放群", "chat_room_notify": 1},
+    {"username": "10002@chatroom", "nick_name": "测试免打扰群", "chat_room_notify": 0},
+    {"username": "gh_testofficial", "nick_name": "测试公众号"},
+    {"username": "filehelper", "nick_name": "文件传输助手"}
+  ],
+  "messages": [
+    {"chat": "wxid_alice001", "t": -86400, "sender": "wxid_alice001", "type": 1, "content": "基线之前的旧消息，不应推送"},
+    {"chat": "wxid_alice001", "t": -300, "sender": "wxid_alice001", "type": 1, "content": "你好，在吗"},
+    {"chat": "wxid_alice001", "t": -290, "sender": "wxid_alice001", "type": 48,
+     "content": "<?xml version=\"1.0\"?>\n<msg>\n\t<location x=\"12.345678\" y=\"98.765432\" scale=\"15\" label=\"测试市测试区示例路1号院8号楼B座\" maptype=\"roadmap\" poiname=\"示例大厦\" poiid=\"x\" />\n</msg>\n"},
+    {"chat": "wxid_alice001", "t": -280, "sender": "wxid_alice001", "type": 48,
+     "content": "<msg><location x=\"11.1111\" y=\"88.8888\" label=\"测试市示例街道某某路&amp;99号\" poiname=\"\" /></msg>"},
+    {"chat": "wxid_alice001", "t": -270, "sender": "wxid_alice001", "type": 48, "content": "<msg><broken/></msg>"},
+    {"chat": "wxid_alice001", "t": -260, "sender": "SELF", "type": 1, "content": "在的", "zstd": true},
+    {"chat": "wxid_alice001", "t": -250, "sender": "wxid_alice001", "type": 50, "content": "<voipmsg type=\"VoIPBubbleMsg\"><VoIPBubbleMsg><msg><![CDATA[通话时长 00:12]]></msg></VoIPBubbleMsg></voipmsg>"},
+
+    {"chat": "wxid_bob002", "t": -200, "sender": "SELF", "type": 1, "content": "只有我发的一句"},
+
+    {"chat": "wxid_carol003", "t": -200, "sender": "wxid_carol003", "type": 1, "content": "私聊免打扰，不应推送"},
+
+    {"chat": "10001@chatroom", "t": -150, "sender": "wxid_alice001", "type": 1, "content": "群里一句话"},
+    {"chat": "10001@chatroom", "t": -140, "sender": "wxid_bob002", "type": 48, "zstd": true,
+     "content": "<msg><location x=\"10.5\" y=\"77.25\" label=\"测试市南山区示例路2号\" poiname=\"示例公园\" /></msg>"},
+
+    {"chat": "10002@chatroom", "t": -120, "sender": "wxid_alice001", "type": 1, "content": "免打扰群没@我，不应推送"},
+    {"chat": "10002@chatroom", "t": -110, "sender": "wxid_bob002", "type": 1, "content": "@测试自己 看一下", "at": ["wxid_selftest01"]},
+
+    {"chat": "gh_testofficial", "t": -100, "sender": "gh_testofficial", "type": 1, "content": "公众号，不应推送"},
+    {"chat": "filehelper", "t": -90, "sender": "SELF", "type": 1, "content": "文件传输助手自己发的，不应推送"}
+  ],
+  "expect_pushes": [
+    {"chat": "wxid_alice001", "wake": "human", "event": "new_messages",
+     "lines": ["你好，在吗",
+               "[位置] 示例大厦｜测试市测试区示例路1号院8号楼B座（12.3457, 98.7654）",
+               "[位置] 测试市示例街道某某路&99号（11.1111, 88.8888）",
+               "[位置]",
+               "我：在的"],
+     "absent": ["基线之前的旧消息", "通话时长"]},
+    {"chat": "wxid_bob002", "wake": false, "event": "self_reply", "lines": ["我：只有我发的一句"]},
+    {"chat": "10001@chatroom", "wake": "human", "event": "new_messages",
+     "lines": ["测试Alice：群里一句话", "测试Bob：[位置] 示例公园｜测试市南山区示例路2号（10.5000, 77.2500）"]},
+    {"chat": "10002@chatroom", "wake": "human", "event": "new_messages",
+     "lines": ["测试Bob：[@我] @测试自己 看一下"], "absent": ["没@我"]}
+  ],
+  "expect_mcp": [
+    {"tool": "wx_recent_messages", "chat": "wxid_alice001", "args": {"limit": 20},
+     "contains": ["[位置] 示例大厦｜测试市测试区示例路1号院8号楼B座（12.3457, 98.7654）", "[位置] 测试市示例街道某某路&99号（11.1111, 88.8888）"]},
+    {"tool": "wx_search_messages", "chat": "wxid_alice001", "args": {"keyword": "示例大厦", "context": 0}, "count": 1,
+     "contains": ["[位置] 示例大厦｜"]},
+    {"tool": "wx_search_messages", "chat": "10001@chatroom", "args": {"keyword": "示例公园"}, "count": 1},
+    {"tool": "wx_find_chats", "args": {"query": "Alice"}, "contains": ["wxid_alice001"]}
+  ]
+}
