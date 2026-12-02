@@ -81,8 +81,9 @@ def build(env, cases, now):
     for m in msgs:
         last[m['chat']] = m
     for u, m in last.items():
-        c.execute("insert into SessionTable(username, unread_count, summary, last_timestamp, sort_timestamp) values (?,?,?,?,?)",
-                  (u, 1, m['content'][:40], m['ts'], m['ts']))
+        o = cases.get('sessions', {}).get(u, {})  # 可覆盖 unread / clear（clear 为相对 now 的秒数）
+        c.execute("insert into SessionTable(username, unread_count, summary, last_timestamp, sort_timestamp, last_clear_unread_timestamp) values (?,?,?,?,?,?)",
+                  (u, o.get('unread', 1), m['content'][:40], m['ts'], m['ts'], int(now + o['clear']) if 'clear' in o else 0))
     c.commit(); c.close()
 
     # message_0：Name2Id + 每个会话一张 Msg_<md5>

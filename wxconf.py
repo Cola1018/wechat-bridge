@@ -38,6 +38,8 @@ DEFAULTS = {
     'mcpClientId': 'mac-wechat',  # routine-webhook listen 的 clientId，同一例程下每台机器唯一
     # 行为
     'pollIntervalSec': 60,
+    'readSilent': True,      # 2026-12-02：对方消息在微信里已读就按 wake=false 静默推（不计未读/不通知）
+    'readGraceSec': 30,      # 对方最新消息不足这么多秒且未读时推迟一轮再判；0 = 不等
     'snsNotify': False,      # 2026-11-30：朋友圈赞/评论/回复推到独立 topic sns:notify（wx_sns.py）
     'snsLikeBatchSec': 600,  # 赞攒多少秒合并成一条
 }

@@ -20,5 +20,7 @@
   "mcpClientId": "mac-wechat",
   "ffmpeg": "",
   "lockedUse": "bin/locked-use",
-  "pollIntervalSec": 60
+  "pollIntervalSec": 60,
+  "readSilent": true,
+  "readGraceSec": 30
 }

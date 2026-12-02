@@ -24,6 +24,9 @@ PLAIN = wxconf.plain_dir()  # --dry-run 测试时用独立目录，避免和常�
 # 2026-11-26：不再附带「最近上下文」（例程会话里已有完整上下文），每次只推上次推送以来的增量，含我自己发的。
 # 只有我发的增量：立即以 wake=false 静默推送（只进群上下文，不唤醒例程 Agent）。
 # 2026-11-30：含对方消息的改为 wake="human"——只提醒人（未读/排序/推送），不唤醒 AI。
+# 2026-12-02：含对方消息、但在微信里已读（session.unread_count==0 且 last_clear_unread_timestamp ≥ 本批最新一条对方消息）
+#   → 也按 wake=false 静默推（主人正在聊天窗口里时不再计未读/通知）。开关 readSilent；
+#   常驻模式下对方最新消息不足 readGraceSec 秒且未读的，推迟一轮再判（每会话最多一次），给微信清未读留时间。
 
 STATE = wxconf.path('stateFile')
 KEYS = json.load(open(wxconf.path('dbKeysFile')))
@@ -31,6 +34,8 @@ WXID = wxconf.get('wxid') or KEYS.get('wxid', '')
 SELF = os.environ.get('WX_SELF') or wxconf.get('selfId') or (WXID.rsplit('_', 1)[0] if '_' in WXID else WXID)
 ROOT = os.path.join(wxconf.path('wechatDataDir'), WXID, 'db_storage')
 INTERVAL = int(wxconf.get('pollIntervalSec'))
+READ_SILENT = bool(wxconf.get('readSilent'))
+READ_GRACE = int(wxconf.get('readGraceSec'))
 
 PAGE, SALT, RESERVE, HMAC_SZ, IV = 4096, 16, 80, 64, 16
 HDR = b'SQLite format 3\x00'
@@ -311,6 +316,7 @@ def main():
             seen[k] = min(seen[k], cut)
     first = not seen
     mts = {}
+    deferred = set()  # readGraceSec：本进程里已推迟过一轮的会话
     msg_dbs = sorted(k for k in KEYS['keys_by_db'] if k.startswith('message/message_') and k.endswith('.db') and k.split('_')[-1][:-3].isdigit())
     while True:
         try:
@@ -319,7 +325,7 @@ def main():
                 decrypt('contact/contact.db'); mts['contact'] = mt('contact/contact.db')
             con = sqlite3.connect(sess)
             con.execute("attach ? as c", (os.path.join(PLAIN, 'contact.db'),))
-            rows = con.execute("""select t.username, t.last_timestamp, t.unread_count, t.summary,
+            rows = con.execute("""select t.username, t.last_timestamp, t.unread_count, t.summary, coalesce(t.last_clear_unread_timestamp, 0),
                        coalesce(nullif(k.remark,''), nullif(k.nick_name,''), t.username), coalesce(k.flag,0), coalesce(k.chat_room_notify,1)
                        from SessionTable t left join c.contact k on k.username=t.username""").fetchall()
             names = dict(con.execute("select username, coalesce(nullif(remark,''), nullif(nick_name,''), username) from c.contact"))
@@ -342,14 +348,14 @@ def main():
                 if not hrs:
                     time.sleep(INTERVAL); continue
             cand = []
-            for u, ts, unread, summary, name, flag, notify in rows:
+            for u, ts, unread, summary, clear, name, flag, notify in rows:
                 if ts <= seen.get(u, 0):
                     continue
                 if u in SKIP or u.startswith('gh_') or flag & 0x10000000:
                     seen[u] = ts; continue
                 if not u.endswith('@chatroom') and flag & 0x200:  # 私聊免打扰：不报
                     seen[u] = ts; continue
-                cand.append((u, ts, name, u.endswith('@chatroom') and notify == 0, summary))
+                cand.append((u, ts, name, u.endswith('@chatroom') and notify == 0, summary, unread, clear))
             report = []
             if cand:
                 opened = {}
@@ -358,7 +364,7 @@ def main():
                         decrypt(rel)
                         state.setdefault('msgdb_mt', {})[rel] = mt(rel)
                     opened[rel] = sqlite3.connect(os.path.join(PLAIN, os.path.basename(rel)))
-                for u, ts, name, muted, summary in cand:
+                for u, ts, name, muted, summary, unread, clear in cand:
                     tbl = 'Msg_' + hashlib.md5(u.encode()).hexdigest()
                     msgs = []
                     for rel, db in opened.items():
@@ -404,6 +410,14 @@ def main():
                         items.append({'time': time.strftime('%H:%M', time.localtime(ts)), 'from': None, 'text': (summary or '')[:300], 'type': -1})
                     while items and call_connected(items[-1]):  # 已接通且后面没有新消息的通话：不推
                         items.pop()
+                    others = [m['ts'] for m in items if not m.get('self') and m.get('ts')]
+                    read = bool(READ_SILENT and others and (unread or 0) == 0 and clear >= max(others))
+                    if READ_SILENT and others and not read and not once and READ_GRACE > 0 \
+                            and time.time() - max(others) < READ_GRACE and u not in deferred:
+                        deferred.add(u)  # 刚到的对方消息：等下一轮看微信是否清了未读，seen 不推进
+                        log({'event': 'read_defer', 'topic': routine_push.topic_key('wx', u)})
+                        continue
+                    deferred.discard(u)
                     seen[u] = ts
                     if items and MEDIA:
                         wx_media.attach(u, items, res_db, routine_push.PROFILE, log,
@@ -412,7 +426,7 @@ def main():
                         for k in ('_lid', '_ctime', '_svr', '_xml'):
                             m.pop(k, None)
                     if items:
-                        report.append({'chat': name, 'id': u, 'group': u.endswith('@chatroom'), 'messages': items,
+                        report.append({'chat': name, 'id': u, 'group': u.endswith('@chatroom'), 'messages': items, 'read': read,
                                        'event': 'self_reply' if all(m.get('self') for m in items) else 'new_messages'})
                 for db in opened.values():
                     db.close()
@@ -429,12 +443,14 @@ def main():
                 for m in ch['messages']:
                     m.pop('ts', None)
                 if dry:
-                    print(json.dumps({'event': 'dry_run', 'topic': routine_push.topic_key('wx', ch['id']), 'message': msg, 'messages': ch['messages']}, ensure_ascii=False), flush=True)
+                    print(json.dumps({'event': 'dry_run', 'topic': routine_push.topic_key('wx', ch['id']), 'read': ch['read'], 'message': msg, 'messages': ch['messages']}, ensure_ascii=False), flush=True)
                     continue
                 try:
+                    if ch['read'] and ch['event'] != 'self_reply':
+                        log({'event': 'read_silent', 'topic': routine_push.topic_key('wx', ch['id'])})
                     routine_push.push(routine_push.topic_key('wx', ch['id']), msg, title='%s · %s' % (kind, ch['chat']),
                                       payload={'source': 'wechat', 'event': ch['event'], 'chatId': ch['id'], 'chat': ch['chat'], 'group': ch['group'],
-                                               'messages': ch['messages']}, wake=False if ch['event'] == 'self_reply' else 'human')
+                                               'messages': ch['messages']}, wake=False if ch['event'] == 'self_reply' or ch['read'] else 'human')
                 except Exception as e:
                     print(json.dumps({'event': 'push_error', 'chat': ch['chat'], 'error': repr(e)}, ensure_ascii=False), flush=True)
             if SNS:

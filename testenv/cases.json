@@ -9,7 +9,9 @@
     {"username": "10001@chatroom", "nick_name": "测试开放群", "chat_room_notify": 1},
     {"username": "10002@chatroom", "nick_name": "测试免打扰群", "chat_room_notify": 0},
     {"username": "gh_testofficial", "nick_name": "测试公众号"},
-    {"username": "filehelper", "nick_name": "文件传输助手"}
+    {"username": "filehelper", "nick_name": "文件传输助手"},
+    {"username": "wxid_dave004", "nick_name": "测试Dave"},
+    {"username": "wxid_erin005", "nick_name": "测试Erin"}
   ],
   "messages": [
     {"chat": "wxid_alice001", "t": -86400, "sender": "wxid_alice001", "type": 1, "content": "基线之前的旧消息，不应推送"},
@@ -34,8 +36,19 @@
     {"chat": "10002@chatroom", "t": -110, "sender": "wxid_bob002", "type": 1, "content": "@测试自己 看一下", "at": ["wxid_selftest01"]},
 
     {"chat": "gh_testofficial", "t": -100, "sender": "gh_testofficial", "type": 1, "content": "公众号，不应推送"},
-    {"chat": "filehelper", "t": -90, "sender": "SELF", "type": 1, "content": "文件传输助手自己发的，不应推送"}
+    {"chat": "filehelper", "t": -90, "sender": "SELF", "type": 1, "content": "文件传输助手自己发的，不应推送"},
+    {"chat": "wxid_dave004", "t": -200, "sender": "SELF", "type": 1, "content": "积分测试"},
+    {"chat": "wxid_dave004", "t": -190, "sender": "wxid_dave004", "type": 1, "content": "哈哈测试"},
+    {"chat": "wxid_dave004", "t": -187, "sender": "wxid_dave004", "type": 1, "content": "马上处理"},
+    {"chat": "wxid_dave004", "t": -170, "sender": "SELF", "type": 1, "content": "好的"},
+    {"chat": "wxid_erin005", "t": -150, "sender": "wxid_erin005", "type": 1, "content": "早读的一句"},
+    {"chat": "wxid_erin005", "t": -100, "sender": "wxid_erin005", "type": 1, "content": "清未读之后才到的一句"}
   ],
+  "_sessions": "覆盖 SessionTable：unread=unread_count，clear=last_clear_unread_timestamp（相对 now 秒）。dave=在聊天窗口里看着聊（已读→wake=false）；erin=unread 为 0 但清未读早于最新对方消息（仍按未读）",
+  "sessions": {
+    "wxid_dave004": {"unread": 0, "clear": -172},
+    "wxid_erin005": {"unread": 0, "clear": -120}
+  },
   "expect_pushes": [
     {"chat": "wxid_alice001", "wake": "human", "event": "new_messages",
      "lines": ["你好，在吗",
@@ -48,7 +61,9 @@
     {"chat": "10001@chatroom", "wake": "human", "event": "new_messages",
      "lines": ["测试Alice：群里一句话", "测试Bob：[位置] 示例公园｜测试市南山区示例路2号（10.5000, 77.2500）"]},
     {"chat": "10002@chatroom", "wake": "human", "event": "new_messages",
-     "lines": ["测试Bob：[@我] @测试自己 看一下"], "absent": ["没@我"]}
+     "lines": ["测试Bob：[@我] @测试自己 看一下"], "absent": ["没@我"]},
+    {"chat": "wxid_dave004", "wake": false, "event": "new_messages", "lines": ["我：积分测试", "哈哈测试", "马上处理", "我：好的"]},
+    {"chat": "wxid_erin005", "wake": "human", "event": "new_messages", "lines": ["早读的一句", "清未读之后才到的一句"]}
   ],
   "expect_mcp": [
     {"tool": "wx_recent_messages", "chat": "wxid_alice001", "args": {"limit": 20},
