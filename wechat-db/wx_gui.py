@@ -217,6 +217,8 @@ def open_chat(name, out_png, originals=None):
     require_ready()
     w = main_window()
     try:
+        lu('click', '--window-id', w['id'], '--x', 30, '--y', 119, '--require-locked', check=False)  # 先切回「聊天」：停在朋友圈/发现页时 Cmd+F 搜不到会话
+        time.sleep(0.6)
         lu('key', '--window-id', w['id'], '--key', 'cmd+f', '--require-locked')
         time.sleep(0.8)
         lu('type', '--window-id', w['id'], '--text', name, '--require-locked')
