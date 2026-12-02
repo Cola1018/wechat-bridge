@@ -106,7 +106,7 @@ def check_cache_state(since_ts, prev_max_tl=None):
         'max_tl': max(new_tl_ts) if new_tl_ts else since_ts,
         'frontier_ts': frontier_ts,
         'uncached_all': uncached_ts,
-        'need_scroll': uncached_below_frontier or uncached_older,
+        'need_scroll': uncached_ts,  # 11-30: 任何 since 之后未缓存都要翻（原逻辑漏掉夹在已缓存条目之间的空洞）
     }
 
 

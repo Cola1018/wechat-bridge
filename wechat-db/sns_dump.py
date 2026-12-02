@@ -30,8 +30,7 @@ for row in con.execute("select * from SnsTimeLine"):
     d = dict(zip(cols, row))
     x = d.get('content') or ''
     if isinstance(x, bytes):
-        try: x = x.decode()
-        except Exception: continue
+        x = x.decode('utf-8', 'ignore')
     m = re.search(r'<createTime>(\d+)</createTime>', x)
     if not m or int(m.group(1)) < since: continue
     ct = int(m.group(1))
