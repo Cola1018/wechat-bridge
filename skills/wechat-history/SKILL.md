@@ -7,9 +7,10 @@ description: 查询用户 Mac 上的微信聊天记录、图片、表情包、�
 
 MCP 服务器 `wechat-history`（`wechat-db/wx_mcp.py`）只读查询本机解密后的微信库。
 
-## 两种挂法与会话边界
+## 三种挂法与会话边界
 
 - **例程群挂法**（`push/wx_listen.py` 经 routine-webhook listen 挂载）：每个群绑定一个微信会话。`wx_recent_messages` / `wx_search_messages` / `wx_recent_images` 等不传 `chatId` 时查本群绑定的会话；默认只查本群绑定的会话，跨会话查询（`wx_global_search` 或传入其他 `chatId`）只在用户问题确实需要时使用。
+- **Agent 本机直挂**（Pi / Claude Code 等本机 Agent 把 `wechat-db/wx_mcp.py` 配成自己的 stdio MCP，配置 `routineMcp: false` 停掉例程挂法）：没有绑定会话，推送 payload 里的 `chatId` 或 `wx_find_chats` 拿到的 `chatId` 显式传入。锁屏操作界面需要该 Agent 的宿主进程（如 node）具备辅助功能、屏幕录制、输入监控权限。
 - **Nia Teams Mac 版挂法**（合并写入 `~/.nia/mcp.json`）：没有绑定会话，必须先调 `wx_find_chats` 拿 `chatId` 再查，且只查与当前请求相关的会话。仅这种挂法具备锁屏下操作微信界面的权限。
 
 ## 工具选用

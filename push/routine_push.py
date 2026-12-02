@@ -16,6 +16,8 @@ def use(name):
     global SOURCE_EXT
     f = os.path.join(DIR, 'source-mcp-%s.json' % name)  # 可选：本机 MCP 挂载声明 + context keys（删掉此文件即回退）
     SOURCE_EXT = json.load(open(f)) if os.path.exists(f) else None
+    if SOURCE_EXT and not wxconf.get('routineMcp'):  # 不经例程挂 MCP：只保留 contextKeys
+        SOURCE_EXT.pop('mcp', None)
     if SOURCE_EXT and SOURCE_EXT.get('mcp'):
         m = SOURCE_EXT['mcp']
         m['clientId'] = wxconf.get('mcpClientId')

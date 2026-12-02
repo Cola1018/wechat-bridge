@@ -18,6 +18,7 @@
   "node": "",
   "ownerName": "<MCP 工具说明里怎么称呼你，如 张三>",
   "mcpClientId": "mac-wechat",
+  "routineMcp": true,
   "ffmpeg": "",
   "lockedUse": "bin/locked-use",
   "pollIntervalSec": 60,

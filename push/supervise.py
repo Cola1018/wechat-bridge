@@ -13,6 +13,8 @@ JOBS = {
     'wechat': ([PY, '-u', 'wx_watch.py'], wxconf.path('wechatDbDir')),
     'wechat-mcp': ([PY, '-u', 'wx_listen.py'], wxconf.path('pushDir')),  # routine-webhook listen + 本机只读微信 MCP
 }
+if not wxconf.get('routineMcp'):  # Agent 在本机直挂 wx_mcp.py，不经例程
+    JOBS.pop('wechat-mcp')
 LOGS = wxconf.path('logsDir'); os.makedirs(LOGS, exist_ok=True)
 procs, crashes = {}, {k: [] for k in JOBS}
 

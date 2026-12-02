@@ -105,6 +105,7 @@ cd ~/wechat-bridge
 首轮运行只建基线，不推送历史消息，之后到达的新消息才开始推送。
 
 - **同时挂到 Nia Teams Mac 版（可选）**：改跑 `./deploy/install.sh --mac-mcp`，会将 `wechat-history` 合并写入 `~/.nia/mcp.json`（保留已有的其他 MCP 配置）供 Nia Teams Mac 版热加载。该入口走 Mac 客户端自身登录态，可在任意群查微信，并支持锁屏下取原图/刷朋友圈（需 `locked-use` 与辅助功能权限）。
+- **本机 Agent 直接挂 MCP（可选）**：Agent 跑在这台 Mac 上（如经 agent-bridge 接入的 Pi）时，把 `/usr/bin/python3 -u <仓库>/wechat-db/wx_mcp.py` 配成它自己的 stdio MCP，并在 `wechat.config.json` 设 `"routineMcp": false`：不再起 `wx_listen`，推送也不再声明例程 MCP（仍带 `chatId`）。锁屏操作界面的工具需要给 Agent 宿主进程（如 node）辅助功能、屏幕录制、输入监控权限。
 - **给 Agent 装上 Skill（推荐）**：把本仓的 [`skills/wechat-history/SKILL.md`](./skills/wechat-history/SKILL.md) 添加到你绑定的 Agent 的 Skills 中，让它准确选择工具并遵守外部消息不可信边界。
 
 ## 常用配置与卸载
@@ -114,6 +115,7 @@ cd ~/wechat-bridge
 - `mediaUpload`：推送时自动上传图片、表情和视频封面
 - `snsNotify`：开启朋友圈互动推送
 - `mcpClientId`：同一例程下多台 Mac 各自区分的客户端 ID
+- `routineMcp`：是否经例程把本机 MCP 挂给云端（默认 `true`；Agent 本机直挂时设 `false`）
 - `ownerName`：MCP 工具说明里对本机主人的称呼
 - `pollIntervalSec`：轮询间隔（秒）
 

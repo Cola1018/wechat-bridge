@@ -36,6 +36,7 @@ DEFAULTS = {
     # 身份/接入（换人用时改这里）
     'ownerName': '用户',      # MCP 工具说明里怎么称呼本机主人
     'mcpClientId': 'mac-wechat',  # routine-webhook listen 的 clientId，同一例程下每台机器唯一
+    'routineMcp': True,      # 经例程把本机 MCP 挂给云端（wx_listen）；Agent 自己在本机挂 wx_mcp.py 时设 false
     # 行为
     'pollIntervalSec': 60,
     'readSilent': True,      # 2026-12-02：对方消息在微信里已读就按 wake=false 静默推（不计未读/不通知）
