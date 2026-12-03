@@ -440,6 +440,8 @@ def main():
                     lines.append('- %s %s%s%s' % (m['time'], (tag + '：') if tag else '', '[@我] ' if m.get('at_me') else '', m['text']))
                 kind = '微信群' if ch['group'] else '微信私聊'
                 msg = '[%s] %s：\n%s' % (kind, ch['chat'], '\n'.join(lines))
+                # 正文只有时分，跨天同一分钟发同样内容会撞 Idempotency-Key（服务端 409），把每条消息的秒级时间戳并进去
+                idem = hashlib.sha256(('%s\n%s\n%s' % (ch['id'], ','.join(str(m.get('ts', '')) for m in ch['messages']), msg)).encode()).hexdigest()[:40]
                 for m in ch['messages']:
                     m.pop('ts', None)
                 if dry:
@@ -450,7 +452,7 @@ def main():
                         log({'event': 'read_silent', 'topic': routine_push.topic_key('wx', ch['id'])})
                     routine_push.push(routine_push.topic_key('wx', ch['id']), msg, title='%s · %s' % (kind, ch['chat']),
                                       payload={'source': 'wechat', 'event': ch['event'], 'chatId': ch['id'], 'chat': ch['chat'], 'group': ch['group'],
-                                               'messages': ch['messages']}, wake=False if ch['event'] == 'self_reply' or ch['read'] else 'human')
+                                               'messages': ch['messages']}, idem=idem, wake=False if ch['event'] == 'self_reply' or ch['read'] else 'human')
                 except Exception as e:
                     print(json.dumps({'event': 'push_error', 'chat': ch['chat'], 'error': repr(e)}, ensure_ascii=False), flush=True)
             if SNS:
