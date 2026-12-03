@@ -57,7 +57,7 @@ with os.fdopen(fd, "w") as f:
 fi
 
 [ -f wechat.config.json ] && ok "wechat.config.json" || bad "wechat.config.json（cp wechat.config.example.json wechat.config.json 后按本机改）"
-"$PY" -c 'import zstandard' 2>/dev/null && ok "python $PY（含 zstandard）" || bad "python $PY 缺 zstandard（$PY -m pip install --user zstandard）"
+"$PY" -c 'import zstandard' 2>/dev/null && ok "python ${PY}（含 zstandard）" || bad "python ${PY} 缺 zstandard（${PY} -m pip install --user zstandard）"
 KEYS=$(cfg path dbKeysFile || true)
 [ -n "$KEYS" ] && [ -f "$KEYS" ] && ok "数据库密钥 $KEYS" || bad "数据库密钥文件 dbKeysFile（JSON：wxid + keys_by_db{相对路径: hex}，见 README）"
 [ -n "$NODE" ] && ok "node $NODE" || bad "node（需要 Node 20+，或在配置里写 node 路径）"
@@ -94,11 +94,11 @@ mkdir -p "$LOGS"
 if [ "$MACMCP" = 1 ]; then
   mkdir -p "$(dirname "$MAC_MCP_DST")"
   merge_mcp > "$MAC_MCP_DST.tmp" && mv "$MAC_MCP_DST.tmp" "$MAC_MCP_DST"
-  echo "已合并写入 $MAC_MCP_DST（Nia Teams Mac 版热加载，保留已有其他 MCP）"
+  echo "已合并写入 ${MAC_MCP_DST}（Nia Teams Mac 版热加载，保留已有其他 MCP）"
 fi
 if [ "$LA" = 1 ]; then
   render > "$PLIST_DST.tmp" && mv "$PLIST_DST.tmp" "$PLIST_DST"
   launchctl bootout "gui/$(id -u)/com.nia.wechat-watch" 2>/dev/null || true
   launchctl bootstrap "gui/$(id -u)" "$PLIST_DST"
-  echo "已装 LaunchAgent：$PLIST_DST（日志 $LOGS/supervise.log）"
+  echo "已装 LaunchAgent：${PLIST_DST}（日志 $LOGS/supervise.log）"
 fi
