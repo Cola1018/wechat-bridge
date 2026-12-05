@@ -399,7 +399,7 @@ def main():
                                 msgs.append((ctime, ids.get(sid, ''), lt, content, ct, src, lid, svrid))
                         except sqlite3.OperationalError:
                             pass
-                    msg_sel = sorted(msgs)
+                    msg_sel = sorted(msgs, key=lambda m: (m[0], m[6]))  # 按 create_time + local_id；同秒同类消息的 content 可能一个 str 一个 bytes，不能整元组比较
                     vreqs = []
                     for ctime, sender_id, lt, content, ct, src, lid, svrid in msg_sel:
                         srcs = src.decode('utf-8', 'replace') if isinstance(src, bytes) else (src or '')
