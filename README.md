@@ -119,6 +119,8 @@ cd ~/wechat-bridge
 - `ownerName`：MCP 工具说明里对本机主人的称呼
 - `pollIntervalSec`：轮询间隔（秒）
 
+本机额外的 MCP 服务器可写在 `push/mcp-extra.local.json`（格式 `{"mcpServers": {...}}`），`wx_listen` 启动时与 `wechat-history` 合并后挂给例程；`push/source-mcp-wechat.local.json` 存在时优先于仓库内的 `source-mcp-wechat.json`。两个 `.local.json` 都不进 git。
+
 不需要例程侧调本机 MCP 时，删掉 `push/source-mcp-wechat.json` 即可只保留单向推送。
 
 卸载后台服务：

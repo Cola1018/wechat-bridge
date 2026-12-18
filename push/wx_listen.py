@@ -14,7 +14,17 @@ env.update(PATH=os.path.dirname(node) + ':/usr/bin:/bin', NIA_ROUTINE_ID=p['rout
            NIA_ROUTINE_WEBHOOK_SECRET=p['webhookSecret'], NIA_TEAMS_URL=p['serverUrl'].rstrip('/'))
 cli = os.path.join(D, 'rw/node_modules/@nia-teams/routine-webhook/bin/nia-routine-webhook.mjs')
 mcp_cfg = os.path.join(D, 'mcp-wechat.local.json')
+servers = {'wechat-history': {'command': wxconf.path('python'),
+                              'args': ['-u', os.path.join(wxconf.path('wechatDbDir'), 'wx_mcp.py')]}}
+extra_cfg = os.path.join(D, 'mcp-extra.local.json')
+if os.path.exists(extra_cfg):
+    extra = json.load(open(extra_cfg))
+    if isinstance(extra.get('mcpServers'), dict):
+        servers.update(extra['mcpServers'])
 with open(mcp_cfg, 'w') as f:
-    json.dump({'mcpServers': {'wechat-history': {'command': wxconf.path('python'),
-                                                 'args': ['-u', os.path.join(wxconf.path('wechatDbDir'), 'wx_mcp.py')]}}}, f)
+    json.dump({'mcpServers': servers}, f)
+try:
+    os.chmod(mcp_cfg, 0o600)
+except OSError:
+    pass
 os.execve(node, [node, cli, 'listen', '--client-id', wxconf.get('mcpClientId'), '--mcp-config', mcp_cfg], env)
