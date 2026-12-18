@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""wx_voice.py — 微信本地语音 SILK 解码 + faster-whisper (turbo int8) 离线转写与缓存。
+"""wx_voice.py — 微信本地语音（SILK / OPUS_RAW_V1）解码 + faster-whisper (turbo int8) 离线转写与缓存。
 
 输入（stdin JSON 或命令行）：
   1) stdin JSON:
@@ -14,7 +14,7 @@
      wx_voice.py <username> <since_unix>
      输出最近语音的转写 JSON 列表。
 """
-import hashlib, importlib.util, json, os, shutil, sqlite3, sys, tempfile, time
+import hashlib, importlib.util, io, json, os, shutil, sqlite3, struct, sys, tempfile, time
 
 HOME = os.path.expanduser('~')
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -68,34 +68,114 @@ def make_key(chat_id, svr_id, local_id, create_time):
     return f"{chat_id}:l:{int(create_time)}:{int(local_id or 0)}"
 
 
-def decode_and_transcribe(voice_blob):
+def _decode_opus_raw_v1(raw):
+    import av
+    import numpy as np
+    if len(raw) < 16:
+        return None
+    hdr = raw[13:16]
+    channels = hdr[1] if len(hdr) >= 2 and hdr[1] in (1, 2) else 1
+    layout = 'stereo' if channels == 2 else 'mono'
+
+    ctx = None
+    for codec_name in ('libopus', 'opus'):
+        try:
+            ctx = av.CodecContext.create(codec_name, 'r')
+            break
+        except Exception:
+            continue
+    if ctx is None:
+        raise RuntimeError('PyAV has neither libopus nor opus decoder')
+    ctx.sample_rate = 48000
+    ctx.layout = layout
+    resampler = av.AudioResampler(format='flt', layout='mono', rate=16000)
+
+    chunks = []
+    pos = 16
+    n = len(raw)
+    while pos + 2 <= n:
+        plen = struct.unpack_from('<H', raw, pos)[0]
+        pos += 2
+        if pos + plen > n:
+            break
+        if plen > 0:
+            pkt = raw[pos:pos + plen]
+            try:
+                for frame in ctx.decode(av.Packet(pkt)):
+                    for rf in resampler.resample(frame):
+                        chunks.append(rf.to_ndarray().reshape(-1))
+            except av.AVError:
+                pass
+        pos += plen
+    for rf in resampler.resample(None):
+        chunks.append(rf.to_ndarray().reshape(-1))
+    if not chunks:
+        return None
+    return np.concatenate(chunks).astype(np.float32)
+
+
+def _decode_silk(raw):
     import numpy as np
     import pilk
-    if not voice_blob or len(voice_blob) < 10:
-        return '', 0.0
     td = tempfile.mkdtemp(prefix='wx_silk_')
     try:
         sp = os.path.join(td, 'v.silk')
         pp = os.path.join(td, 'v.pcm')
         with open(sp, 'wb') as f:
-            f.write(voice_blob[1:] if voice_blob[:1] == b'\x02' else voice_blob)
+            f.write(raw)
         pilk.decode(sp, pp, pcm_rate=16000)
         pcm = open(pp, 'rb').read()
         if not pcm:
-            return '', 0.0
-        arr = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
-        dur = round(len(arr) / 16000.0, 1)
-        m = get_model()
-        segs, info = m.transcribe(arr, language='zh', beam_size=5, vad_filter=True,
-                                  initial_prompt='以下是普通话的微信语音消息。')
-        txt = ''.join(s.text for s in segs).strip()
-        if not txt and dur >= 0.4:
-            segs, _ = m.transcribe(arr, language='zh', beam_size=5, vad_filter=False,
-                                   initial_prompt='以下是普通话的微信语音消息。')
-            txt = ''.join(s.text for s in segs).strip()
-        return txt, round(getattr(info, 'duration', dur) or dur, 1)
+            return None
+        return np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
     finally:
         shutil.rmtree(td, ignore_errors=True)
+
+
+def _decode_av_container(raw):
+    import av
+    import numpy as np
+    resampler = av.AudioResampler(format='flt', layout='mono', rate=16000)
+    chunks = []
+    with av.open(io.BytesIO(raw)) as container:
+        for frame in container.decode(audio=0):
+            for rf in resampler.resample(frame):
+                chunks.append(rf.to_ndarray().reshape(-1))
+    for rf in resampler.resample(None):
+        chunks.append(rf.to_ndarray().reshape(-1))
+    if not chunks:
+        return None
+    return np.concatenate(chunks).astype(np.float32)
+
+
+def decode_voice_pcm(voice_blob):
+    if not voice_blob or len(voice_blob) < 10:
+        return None
+    raw = voice_blob[1:] if voice_blob[:1] == b'\x02' else voice_blob
+    if raw.startswith(b'#!OPUS_RAW_V1'):
+        return _decode_opus_raw_v1(raw)
+    if raw.startswith(b'#!SILK_V3'):
+        return _decode_silk(raw)
+    try:
+        return _decode_av_container(raw)
+    except Exception:
+        return _decode_silk(raw)
+
+
+def decode_and_transcribe(voice_blob):
+    arr = decode_voice_pcm(voice_blob)
+    if arr is None or len(arr) == 0:
+        return '', 0.0
+    dur = round(len(arr) / 16000.0, 1)
+    m = get_model()
+    segs, info = m.transcribe(arr, language='zh', beam_size=5, vad_filter=True,
+                              initial_prompt='以下是普通话的微信语音消息。')
+    txt = ''.join(s.text for s in segs).strip()
+    if not txt and dur >= 0.4:
+        segs, _ = m.transcribe(arr, language='zh', beam_size=5, vad_filter=False,
+                               initial_prompt='以下是普通话的微信语音消息。')
+        txt = ''.join(s.text for s in segs).strip()
+    return txt, round(getattr(info, 'duration', dur) or dur, 1)
 
 
 def decrypt_fresh_media(tmp_dir):
@@ -202,7 +282,11 @@ def transcribe_batch(items, media_db=None, refresh=False):
                 b = blobs.get(req_id)
                 if not b:
                     continue
-                txt, dur = decode_and_transcribe(b)
+                try:
+                    txt, dur = decode_and_transcribe(b)
+                except Exception as e:
+                    print(f'[wx_voice] decode/transcribe failed for {ck}: {e!r}', file=sys.stderr)
+                    continue
                 out[req_id] = {'text': txt, 'duration': dur}
                 if txt:
                     cache.execute("""INSERT OR REPLACE INTO transcripts
