@@ -2,7 +2,7 @@
 """wx_watch.py — 读微信本地数据库盯新消息（不截屏、不碰键鼠，锁屏可用）。
 
 每 INTERVAL 秒：解密 session/contact/有变动的 message 库（主库 + WAL），
-找出上次之后有新消息的会话，过滤掉公众号、折叠群、免打扰群（被 @ 的除外）、自己发的，
+找出上次之后有新消息的会话，过滤掉公众号、折叠群、免打扰群（被 @ 的除外）、自己发的（muteSync 开启时免打扰/折叠也推，带 muted），
 有新消息就按会话推到 Nia Teams Webhook Routine（topicKey=wx:<会话id>，每个会话一个群），然后继续盯。
 状态存在 state.json：每个会话已报到的 create_time。首次运行只建基线不报。
 用法：python3 -u wx_watch.py [--once] [--baseline-hours N]
@@ -36,6 +36,9 @@ ROOT = os.path.join(wxconf.path('wechatDataDir'), WXID, 'db_storage')
 INTERVAL = int(wxconf.get('pollIntervalSec'))
 READ_SILENT = bool(wxconf.get('readSilent'))
 READ_GRACE = int(wxconf.get('readGraceSec'))
+# 2026-12-19：muteSync 开启时不再跳过私聊免打扰、折叠群、免打扰群里未 @ 我的消息；每次推送带 muted（微信免打扰/折叠），
+#   只在与上次推送的状态不同时带（state.json 的 muted，无记录视为未静音），服务端据此改 Teams 群静音。wake 规则不变（静音群照样 human：计未读但不弹通知）。
+MUTE_SYNC = bool(wxconf.get('muteSync'))
 
 
 def resolve_wake(ch, vip_chats=None):
@@ -374,11 +377,14 @@ def main():
             for u, ts, unread, summary, clear, name, flag, notify in rows:
                 if ts <= seen.get(u, 0):
                     continue
-                if u in SKIP or u.startswith('gh_') or flag & 0x10000000:
+                if u in SKIP or u.startswith('gh_'):
                     seen[u] = ts; continue
-                if not u.endswith('@chatroom') and flag & 0x200:  # 私聊免打扰：不报
+                folded = bool(flag & 0x10000000)  # 折叠群（微信里折叠必定免打扰）
+                dnd = folded or (bool(flag & 0x200) if not u.endswith('@chatroom') else notify == 0)
+                if not MUTE_SYNC and (folded or (not u.endswith('@chatroom') and dnd)):  # 旧规则：折叠群、私聊免打扰不报
                     seen[u] = ts; continue
-                cand.append((u, ts, name, u.endswith('@chatroom') and notify == 0, summary, unread, clear))
+                # muted：旧规则下用于过滤免打扰群里未 @ 我的消息；muteSync 下不过滤，只把 dnd 带给服务端
+                cand.append((u, ts, name, (not MUTE_SYNC) and u.endswith('@chatroom') and dnd, summary, unread, clear, dnd))
             report = []
             if cand:
                 opened = {}
@@ -387,7 +393,7 @@ def main():
                         decrypt(rel)
                         state.setdefault('msgdb_mt', {})[rel] = mt(rel)
                     opened[rel] = sqlite3.connect(os.path.join(PLAIN, os.path.basename(rel)))
-                for u, ts, name, muted, summary, unread, clear in cand:
+                for u, ts, name, muted, summary, unread, clear, dnd in cand:
                     tbl = 'Msg_' + hashlib.md5(u.encode()).hexdigest()
                     msgs = []
                     for rel, db in opened.items():
@@ -449,7 +455,12 @@ def main():
                         for k in ('_lid', '_ctime', '_svr', '_xml'):
                             m.pop(k, None)
                     if items:
-                        report.append({'chat': name, 'id': u, 'group': u.endswith('@chatroom'), 'messages': items, 'read': read,
+                        mstate = state.setdefault('muted', {})  # 上次推给服务端的免打扰状态；没记录 = 未静音
+                        mflag = None
+                        if MUTE_SYNC and dnd != bool(mstate.get(u)):  # 只在变化时带 muted，Teams 里手动改的静音不被覆盖
+                            mflag = dnd
+                            mstate[u] = dnd
+                        report.append({'chat': name, 'id': u, 'group': u.endswith('@chatroom'), 'messages': items, 'read': read, 'muted': mflag,
                                        'event': 'self_reply' if all(m.get('self') for m in items) else 'new_messages'})
                 for db in opened.values():
                     db.close()
@@ -468,7 +479,7 @@ def main():
                 for m in ch['messages']:
                     m.pop('ts', None)
                 if dry:
-                    print(json.dumps({'event': 'dry_run', 'topic': routine_push.topic_key('wx', ch['id']), 'read': ch['read'], 'message': msg, 'messages': ch['messages']}, ensure_ascii=False), flush=True)
+                    print(json.dumps({'event': 'dry_run', 'topic': routine_push.topic_key('wx', ch['id']), 'read': ch['read'], 'muted': ch['muted'], 'message': msg, 'messages': ch['messages']}, ensure_ascii=False), flush=True)
                     continue
                 try:
                     topic = routine_push.topic_key('wx', ch['id'])
@@ -479,7 +490,7 @@ def main():
                         log({'event': 'vip_wake', 'topic': topic, 'chat': ch['chat']})
                     routine_push.push(topic, msg, title='%s · %s' % (kind, ch['chat']),
                                       payload={'source': 'wechat', 'event': ch['event'], 'chatId': ch['id'], 'chat': ch['chat'], 'group': ch['group'],
-                                               'messages': ch['messages']}, idem=idem, wake=wake)
+                                               'messages': ch['messages']}, idem=idem, wake=wake, muted=ch['muted'])
                 except Exception as e:
                     print(json.dumps({'event': 'push_error', 'chat': ch['chat'], 'error': repr(e)}, ensure_ascii=False), flush=True)
             if SNS:

@@ -122,7 +122,7 @@ def build(env, cases, now):
 
 
 class Mock(http.server.BaseHTTPRequestHandler):
-    secret, got = '', []
+    secret, got, port = '', [], 0
 
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get('Content-Length') or 0))
@@ -168,71 +168,89 @@ def run_watch(env, cfg, label):
     return evs
 
 
+def setup(cases, now, live, extra=None, state_extra=None):
+    """建一套隔离环境（假库 + 配置 + state + mock profile），返回 (env, cfg, push)。"""
+    env = tempfile.mkdtemp(prefix='wxtest-'); os.chmod(env, 0o700)
+    wxid, kf = build(env, cases, now)
+    push = os.path.join(env, 'push'); os.makedirs(push)
+    pushsrc = os.path.join(os.path.dirname(CODE), 'push')
+    os.symlink(os.path.join(pushsrc, 'routine_push.py'), os.path.join(push, 'routine_push.py'))
+    os.symlink(os.path.join(pushsrc, 'source-mcp-wechat.json'), os.path.join(push, 'source-mcp-wechat.json'))
+    if live:
+        os.symlink(os.path.abspath(live), os.path.join(push, 'profile-wechat.json'))
+    else:
+        json.dump({'serverUrl': 'http://127.0.0.1:%d' % Mock.port, 'routineId': 'testenv', 'webhookSecret': Mock.secret},
+                  open(os.path.join(push, 'profile-wechat.json'), 'w'))
+    cfg = os.path.join(env, 'wechat.config.json')
+    j = lambda *p: os.path.join(env, *p)
+    json.dump(dict({'wechatDataDir': j('xwechat_files'), 'wxid': wxid, 'selfId': cases['self'], 'dbKeysFile': kf, 'imageKeyFile': j('nokey.json'),
+                    'plainDir': j('plain'), 'stateFile': j('state.json'), 'voiceCacheDb': j('voice_cache.db'), 'imgOutDir': j('img'),
+                    'asrModelDir': j('models'), 'logsDir': j('logs'), 'wechatDbDir': CODE, 'pushDir': push,
+                    'python': PY, 'asrPython': '/usr/bin/false', 'lockedUse': '/usr/bin/false',
+                    'mediaUpload': False, 'snsNotify': False, 'pollIntervalSec': 1}, **(extra or {})), open(cfg, 'w'))
+    # 基线：所有会话游标拨到 1 小时前（等价于「上次推送以来」）
+    json.dump(dict({'seen': {k['username']: int(now - 3600) for k in cases['contacts']}}, **(state_extra or {})), open(j('state.json'), 'w'))
+    return env, cfg, push
+
+
+def watch_suite(cases, cfg, push, live, expect, label):
+    """wx_watch 跑两轮 --once：第 1 轮按 expect 断言推送，第 2 轮不重复推。"""
+    print('[wx_watch%s] 首次 --once' % label)
+    Mock.got.clear()
+    evs = run_watch(None, cfg, label + '第 1 轮')
+    pushed = [e for e in evs if e.get('event') == 'pushed']
+    T.check(len(pushed) == len(expect), '%s推送条数 = %d' % (label, len(expect)), 'got %d' % len(pushed))
+    if not live:
+        got = {g['body']['payload'].get('chatId'): g for g in Mock.got}
+        T.check(all(g['sig_ok'] for g in Mock.got), '所有请求 HMAC 签名有效')
+        T.check(set(got) == {e['chat'] for e in expect}, '%s推送的会话集合正确（过滤免打扰/公众号/文件传输助手）' % label, str(sorted(got)))
+        for e in expect:
+            g = got.get(e['chat'])
+            if not g:
+                continue
+            b = g['body']
+            T.check(b['source']['topicKey'] == topic_key('wx', e['chat']), '%s topicKey' % e['chat'], b['source']['topicKey'])
+            T.check(b.get('wake', True) == e['wake'] and b['payload']['event'] == e['event'], '%s wake=%s event=%s' % (e['chat'], e['wake'], e['event']),
+                    'got wake=%r event=%r' % (b.get('wake', True), b['payload']['event']))
+            T.check(b.get('muted') == e.get('muted'), '%s muted=%s' % (e['chat'], e.get('muted')), 'got %r' % b.get('muted'))
+            T.check(g['ctx_keys'] == 'chatId' and (b['source'].get('mcp') or {}).get('clientId') == 'mac-wechat', '%s 带 source.mcp 与 X-Nia-Context-Keys' % e['chat'])
+            body_lines = b['message'].split('\n')[1:]
+            stripped = [re.sub(r'^- \d\d:\d\d ', '', l) for l in body_lines]
+            T.check(all(re.match(r'^- \d\d:\d\d ', l) for l in body_lines) and stripped == e['lines'],
+                    '%s 正文逐行一致（%d 行）' % (e['chat'], len(e['lines'])), json.dumps(stripped, ensure_ascii=False))
+            pm = b['payload']['messages']
+            T.check(len(pm) == len(e['lines']) and all(m.get('from') and m.get('avatar', '').startswith('https://') for m in pm),
+                    '%s payload.messages 条数/from/avatar' % e['chat'])
+            locs = [m['text'] for m in pm if m.get('type') == 48]
+            T.check(all(t in e['lines'] or any(l.endswith(t) for l in e['lines']) for t in locs), '%s payload 位置文本与正文一致' % e['chat'])
+            for a in e.get('absent', []):
+                T.check(a not in b['message'], '%s 不含「%s」' % (e['chat'], a))
+        n0 = len(Mock.got)
+    print('[wx_watch%s] 第 2 轮 --once（无新消息）' % label)
+    evs2 = run_watch(None, cfg, label + '第 2 轮')
+    T.check(not [e for e in evs2 if e.get('event') == 'pushed'], '%s第 2 轮不重复推送' % label)
+    if not live:
+        T.check(len(Mock.got) == n0, 'mock 未收到额外请求')
+    T.check(not os.path.exists(os.path.join(push, 'spool.jsonl')) or not open(os.path.join(push, 'spool.jsonl')).read().strip(), '无 spool 积压')
+
+
 def main():
     cases = json.load(open(os.path.join(HERE, 'cases.json')))
     live = sys.argv[sys.argv.index('--live-profile') + 1] if '--live-profile' in sys.argv else None
-    env = tempfile.mkdtemp(prefix='wxtest-'); os.chmod(env, 0o700)
     now = time.time()
     srv = None
+    envs = []
     try:
-        wxid, kf = build(env, cases, now)
-        push = os.path.join(env, 'push'); os.makedirs(push)
-        pushsrc = os.path.join(os.path.dirname(CODE), 'push')
-        os.symlink(os.path.join(pushsrc, 'routine_push.py'), os.path.join(push, 'routine_push.py'))
-        os.symlink(os.path.join(pushsrc, 'source-mcp-wechat.json'), os.path.join(push, 'source-mcp-wechat.json'))
-        if live:
-            os.symlink(os.path.abspath(live), os.path.join(push, 'profile-wechat.json'))
-        else:
+        if not live:
             Mock.secret = secrets.token_hex(16)
             srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Mock)
+            Mock.port = srv.server_address[1]
             threading.Thread(target=srv.serve_forever, daemon=True).start()
-            json.dump({'serverUrl': 'http://127.0.0.1:%d' % srv.server_address[1], 'routineId': 'testenv', 'webhookSecret': Mock.secret},
-                      open(os.path.join(push, 'profile-wechat.json'), 'w'))
-        cfg = os.path.join(env, 'wechat.config.json')
-        j = lambda *p: os.path.join(env, *p)
-        json.dump({'wechatDataDir': j('xwechat_files'), 'wxid': wxid, 'selfId': cases['self'], 'dbKeysFile': kf, 'imageKeyFile': j('nokey.json'),
-                   'plainDir': j('plain'), 'stateFile': j('state.json'), 'voiceCacheDb': j('voice_cache.db'), 'imgOutDir': j('img'),
-                   'asrModelDir': j('models'), 'logsDir': j('logs'), 'wechatDbDir': CODE, 'pushDir': push,
-                   'python': PY, 'asrPython': '/usr/bin/false', 'lockedUse': '/usr/bin/false',
-                   'mediaUpload': False, 'snsNotify': False, 'pollIntervalSec': 1}, open(cfg, 'w'))
-        # 基线：所有会话游标拨到 1 小时前（等价于「上次推送以来」）
-        json.dump({'seen': {k['username']: int(now - 3600) for k in cases['contacts']}}, open(j('state.json'), 'w'))
-
-        print('[wx_watch] 首次 --once')
-        evs = run_watch(env, cfg, '第 1 轮')
-        pushed = [e for e in evs if e.get('event') == 'pushed']
-        T.check(len(pushed) == len(cases['expect_pushes']), '推送条数 = %d' % len(cases['expect_pushes']), 'got %d' % len(pushed))
-        if not live:
-            got = {g['body']['payload'].get('chatId'): g for g in Mock.got}
-            T.check(all(g['sig_ok'] for g in Mock.got), '所有请求 HMAC 签名有效')
-            T.check(set(got) == {e['chat'] for e in cases['expect_pushes']}, '推送的会话集合正确（过滤免打扰/公众号/文件传输助手）', str(sorted(got)))
-            for e in cases['expect_pushes']:
-                g = got.get(e['chat'])
-                if not g:
-                    continue
-                b = g['body']
-                T.check(b['source']['topicKey'] == topic_key('wx', e['chat']), '%s topicKey' % e['chat'], b['source']['topicKey'])
-                T.check(b.get('wake', True) == e['wake'] and b['payload']['event'] == e['event'], '%s wake=%s event=%s' % (e['chat'], e['wake'], e['event']),
-                        'got wake=%r event=%r' % (b.get('wake', True), b['payload']['event']))
-                T.check(g['ctx_keys'] == 'chatId' and (b['source'].get('mcp') or {}).get('clientId') == 'mac-wechat', '%s 带 source.mcp 与 X-Nia-Context-Keys' % e['chat'])
-                body_lines = b['message'].split('\n')[1:]
-                stripped = [re.sub(r'^- \d\d:\d\d ', '', l) for l in body_lines]
-                T.check(all(re.match(r'^- \d\d:\d\d ', l) for l in body_lines) and stripped == e['lines'],
-                        '%s 正文逐行一致（%d 行）' % (e['chat'], len(e['lines'])), json.dumps(stripped, ensure_ascii=False))
-                pm = b['payload']['messages']
-                T.check(len(pm) == len(e['lines']) and all(m.get('from') and m.get('avatar', '').startswith('https://') for m in pm),
-                        '%s payload.messages 条数/from/avatar' % e['chat'])
-                locs = [m['text'] for m in pm if m.get('type') == 48]
-                T.check(all(t in e['lines'] or any(l.endswith(t) for l in e['lines']) for t in locs), '%s payload 位置文本与正文一致' % e['chat'])
-                for a in e.get('absent', []):
-                    T.check(a not in b['message'], '%s 不含「%s」' % (e['chat'], a))
-            n0 = len(Mock.got)
-        print('[wx_watch] 第 2 轮 --once（无新消息）')
-        evs2 = run_watch(env, cfg, '第 2 轮')
-        T.check(not [e for e in evs2 if e.get('event') == 'pushed'], '第 2 轮不重复推送')
-        if not live:
-            T.check(len(Mock.got) == n0, 'mock 未收到额外请求')
-        T.check(not os.path.exists(os.path.join(push, 'spool.jsonl')) or not open(os.path.join(push, 'spool.jsonl')).read().strip(), '无 spool 积压')
+        env, cfg, push = setup(cases, now, live); envs.append(env)
+        watch_suite(cases, cfg, push, live, cases['expect_pushes'], '')
+        if not live:  # muteSync：免打扰/折叠也推并带 muted（live 模式不跑，免得在测试例程多建群）
+            env2, cfg2, push2 = setup(cases, now, live, {'muteSync': True}, {'muted': cases['mute_sync_state']}); envs.append(env2)
+            watch_suite(cases, cfg2, push2, live, cases['expect_pushes_mute_sync'], '·muteSync ')
 
         print('[wx_mcp] stdio 调用')
         p = subprocess.Popen([PY, '-u', os.path.join(CODE, 'wx_mcp.py')], cwd=CODE, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -267,10 +285,11 @@ def main():
     finally:
         if srv:
             srv.shutdown()
-        if '--keep' in sys.argv:
-            print('保留测试目录：', env)
-        else:
-            shutil.rmtree(env, ignore_errors=True)
+        for d in envs:
+            if '--keep' in sys.argv:
+                print('保留测试目录：', d)
+            else:
+                shutil.rmtree(d, ignore_errors=True)
     print('\n结果：%s（%d 项失败）' % ('全部通过' if not T.fails else '有失败', T.fails))
     return 1 if T.fails else 0
 

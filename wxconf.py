@@ -41,6 +41,7 @@ DEFAULTS = {
     'pollIntervalSec': 60,
     'readSilent': True,      # 2026-12-02：对方消息在微信里已读就按 wake=false 静默推（不计未读/不通知）
     'readGraceSec': 30,      # 对方最新消息不足这么多秒且未读时推迟一轮再判；0 = 不等
+    'muteSync': False,       # 2026-12-19：免打扰/折叠会话也推，每次推送带 muted（服务端据此把 Teams 群设静音）；false = 旧规则跳过
     'snsNotify': False,      # 2026-11-30：朋友圈赞/评论/回复推到独立 topic sns:notify（wx_sns.py）
     'snsLikeBatchSec': 600,  # 赞攒多少秒合并成一条
     'vipWakeChats': [],      # 按人分级白名单（填 chatId 或备注/群名）：未读新消息自动 wake=True 唤醒本机 Agent 总结+拟回复

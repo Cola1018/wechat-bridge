@@ -83,15 +83,18 @@ def flush():
     return len(items) - len(left)
 
 
-def push(key, message, title=None, payload=None, idem=None, wake=True):
+def push(key, message, title=None, payload=None, idem=None, wake=True, muted=None):
     """wake=True（默认）：唤醒例程 Agent。
     wake=False：只写进群（新 topic 静默建群并归档），不 @Agent、不唤醒、不计未读、不推通知（服务端 2026-11-26 起支持）。
-    wake='human'：不唤醒 Agent，但给人计未读、顶排序、解除未静音归档、发推送（服务端 !7411，2026-11-30 起支持）。"""
+    wake='human'：不唤醒 Agent，但给人计未读、顶排序、解除未静音归档、发推送（服务端 !7411，2026-11-30 起支持）。
+    muted=True/False：来源会话是否免打扰；服务端建群时据此设静音，之后仅在值变化时同步。None = 不带。"""
     body = {'protocol': 'nia-routine-source-v1', 'message': message,
             'source': {'type': 'external-agent', 'topicKey': key, 'return': {'type': 'none'}},
             'payload': payload or {}}
     if wake is not True:
         body['wake'] = 'human' if wake == 'human' else False
+    if muted is not None:
+        body['muted'] = bool(muted)
     if title:
         body['title'] = title[:100]
     idem = idem or hashlib.sha256((key + '\n' + message).encode()).hexdigest()[:40]
@@ -105,7 +108,7 @@ def push(key, message, title=None, payload=None, idem=None, wake=True):
     flush()
     try:
         r = _send(item)
-        print(json.dumps({'event': 'pushed', 'topic': key, 'groupChatId': r.get('groupChatId'), **({} if wake is True else {'wake': body['wake']})}), flush=True)
+        print(json.dumps({'event': 'pushed', 'topic': key, 'groupChatId': r.get('groupChatId'), **({} if wake is True else {'wake': body['wake']}), **({'muted': body['muted']} if 'muted' in body else {})}), flush=True)
         return r
     except ConnectionError:
         os.makedirs(DIR, exist_ok=True)
