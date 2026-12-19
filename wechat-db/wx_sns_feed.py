@@ -149,7 +149,15 @@ def refresh_main():
                 print(json.dumps({'ok': False, 'code': 'busy', 'state': s['state'], 'idle': int(idle)})); return 3
             wx_gui.lu('lock')
             time.sleep(2.0)
-        r = wx_gui.moments(max_pages=int(wxconf.get('snsFeedRefreshPages')))
+        try:
+            r = wx_gui.moments(max_pages=int(wxconf.get('snsFeedRefreshPages')))
+        except wx_gui.GuiError as e:
+            if e.code != 'yield':
+                raise
+            time.sleep(65)  # 实测锁屏后首次操作常 75，冷却约 1 分钟后重试一次即成功（见 runbook）
+            if wx_gui.status()['state'] != 'locked':
+                print(json.dumps({'ok': False, 'code': 'busy', 'state': 'unlocked_after_yield'})); return 3
+            r = wx_gui.moments(max_pages=int(wxconf.get('snsFeedRefreshPages')))
         print(json.dumps(r, ensure_ascii=False)); return 0
     except wx_gui.GuiError as e:
         print(json.dumps({'ok': False, 'code': e.code, 'error': str(e)[:200]}, ensure_ascii=False)); return 2
