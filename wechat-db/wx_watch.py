@@ -16,8 +16,10 @@ sys.path.insert(0, wxconf.path('pushDir'))
 import routine_push
 import wx_media
 import wx_sns
+import wx_sns_feed
 MEDIA = bool(wxconf.get('mediaUpload')) or os.environ.get('WX_MEDIA') == '1'
 SNS = bool(wxconf.get('snsNotify')) or os.environ.get('WX_SNS') == '1'  # 2026-11-30 朋友圈互动推送
+SNS_FEED = bool(wxconf.get('snsFeed')) or os.environ.get('WX_SNS_FEED') == '1'  # 2026-12-19 朋友圈新动态推到发布人私聊 topic
 routine_push.use('wechat')
 BASE = wxconf.path('wechatDbDir')
 PLAIN = wxconf.plain_dir()  # --dry-run 测试时用独立目录，避免和常驻进程抢写
@@ -493,14 +495,27 @@ def main():
                                                'messages': ch['messages']}, idem=idem, wake=wake, muted=ch['muted'])
                 except Exception as e:
                     print(json.dumps({'event': 'push_error', 'chat': ch['chat'], 'error': repr(e)}, ensure_ascii=False), flush=True)
+            sns_dec = {}  # 本轮 sns.db 只解一次，wx_sns 和 wx_sns_feed 共用
+            dec_once = lambda rel: sns_dec[rel] if rel in sns_dec else sns_dec.setdefault(rel, decrypt(rel))
             if SNS:
                 try:
-                    wx_sns.poll(state, decrypt=decrypt, mt=mt, names=names, heads=heads, self_id=SELF, log=log,
+                    wx_sns.poll(state, decrypt=dec_once, mt=mt, names=names, heads=heads, self_id=SELF, log=log,
                                 push=lambda msg, title, payload: routine_push.push(routine_push.topic_key(*wx_sns.TOPIC), msg, title=title, payload=payload, wake='human'),
                                 batch_sec=int(wxconf.get('snsLikeBatchSec')), dry=dry,
                                 dry_hours=float(sys.argv[sys.argv.index('--dry-since-hours') + 1]) if dry and '--dry-since-hours' in sys.argv else 0)
                 except Exception as e:
                     log({'event': 'sns_error', 'error': repr(e)})
+                if not dry:
+                    json.dump(state, open(STATE, 'w'), ensure_ascii=False)
+            if SNS_FEED:
+                try:
+                    wx_sns_feed.poll(state, decrypt=dec_once, mt=mt, names=names, heads=heads, self_id=SELF, log=log, dry=dry,
+                                     push=lambda parts, msg, title, payload, idem: routine_push.push(routine_push.topic_key(*parts), msg, title=title, payload=payload, idem=idem, wake=False),
+                                     uploader=((lambda raw, name, idem: {'url': '/dry-run', 'name': name}) if dry else
+                                               (lambda raw, name, idem: wx_media.upload(routine_push.PROFILE, raw, name, idem))) if MEDIA else None,
+                                     dry_hours=float(sys.argv[sys.argv.index('--dry-since-hours') + 1]) if dry and '--dry-since-hours' in sys.argv else 0)
+                except Exception as e:
+                    log({'event': 'snsfeed_error', 'error': repr(e)})
                 if not dry:
                     json.dump(state, open(STATE, 'w'), ensure_ascii=False)
             if report and once and not dry:

@@ -12,7 +12,8 @@
     {"username": "gh_testofficial", "nick_name": "测试公众号"},
     {"username": "filehelper", "nick_name": "文件传输助手"},
     {"username": "wxid_dave004", "nick_name": "测试Dave"},
-    {"username": "wxid_erin005", "nick_name": "测试Erin"}
+    {"username": "wxid_erin005", "nick_name": "测试Erin"},
+    {"username": "wxid_frank006", "nick_name": "测试Frank"}
   ],
   "messages": [
     {"chat": "wxid_alice001", "t": -86400, "sender": "wxid_alice001", "type": 1, "content": "基线之前的旧消息，不应推送"},
@@ -65,5 +66,23 @@
     {"tool": "wx_search_messages", "chat": "wxid_alice001", "args": {"keyword": "示例大厦", "context": 0}, "count": 1, "contains": ["[位置] 示例大厦｜"]},
     {"tool": "wx_search_messages", "chat": "10001@chatroom", "args": {"keyword": "示例公园"}, "count": 1},
     {"tool": "wx_find_chats", "args": {"query": "Alice"}, "contains": ["wxid_alice001"]}
-  ]
+  ],
+  "sns": {
+    "_comment": "朋友圈新动态（snsFeed）：t 为相对 now 的秒数，state 里 since 拨到 now-3600。posts 进 SnsTimeLine；top 进 SnsTopItem_1（红点表，没正文）。Frank 没有私聊会话，验证照样推到 wx:<他>",
+    "posts": [
+      {"tid": 1001, "user": "wxid_alice001", "t": -600, "desc": "测试动态：周末去爬山", "medias": 2},
+      {"tid": 1002, "user": "wxid_frank006", "t": -300, "desc": "", "title": "测试文章标题", "url": "https://mp.weixin.qq.com/s/testenv"},
+      {"tid": 1003, "user": "SELF", "t": -200, "desc": "我自己的动态不推"},
+      {"tid": 1004, "user": "wxid_bob002", "t": -7200, "desc": "开关打开前的旧动态不推"}
+    ],
+    "top": [
+      {"tid": 1001, "user": "wxid_alice001", "t": -600},
+      {"tid": 1005, "user": "wxid_bob002", "t": -60}
+    ]
+  },
+  "expect_sns": [
+    {"chat": "wxid_alice001", "title": "微信私聊 · 测试Alice", "contains": ["[朋友圈] 测试Alice 发了动态", "测试动态：周末去爬山", "[2 张图]", "〔动态ID 1001〕"]},
+    {"chat": "wxid_frank006", "title": "微信私聊 · 测试Frank", "contains": ["[链接] 测试文章标题 https://mp.weixin.qq.com/s/testenv", "〔动态ID 1002〕"]}
+  ],
+  "expect_sns_pending": ["1005"]
 }

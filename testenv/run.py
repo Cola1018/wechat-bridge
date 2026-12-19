@@ -110,7 +110,26 @@ def build(env, cases, now):
                   (900000 + seq, m['type'], m['ts'] * 1000 + seq, rid[m['sender']], m['ts'], src, content, ct))
     c.commit(); c.close()
 
-    for rel, pp in (('contact/contact.db', p), ('session/session.db', p2), ('message/message_0.db', p3)):
+    # sns：SnsTimeLine（正文 XML）+ SnsTopItem_1（红点表），列与真库一致
+    p4 = os.path.join(work, 'sns.db')
+    c = new_plain(p4, "create table SnsTimeLine(tid INTEGER PRIMARY KEY, user_name TEXT, content TEXT, pack_info_buf BLOB);")
+    c.execute("create table SnsTopItem_1(tid INTEGER, username TEXT, summary TEXT, create_time INTEGER, last_read_time INTEGER, is_read INTEGER)")
+    c.execute("create table SnsMessage_tmp3(local_id INTEGER PRIMARY KEY, create_time INTEGER, type INTEGER, feed_id INTEGER, from_username TEXT, from_nickname TEXT, content TEXT, serialized_ref_buf BLOB, del_status INTEGER)")
+    sns = cases.get('sns') or {}
+    for x in sns.get('posts', []):
+        u = self_id if x['user'] == 'SELF' else x['user']
+        media = ''.join('<media><id>%d</id><type>2</type><url type="1" key="0" enc_idx="1">https://example.invalid/%d</url></media>' % (i, i) for i in range(x.get('medias', 0)))
+        xml = ('<SnsDataItem><TimelineObject><id>%d</id><username>%s</username><createTime>%d</createTime><contentDesc>%s</contentDesc>'
+               '<location latitude="0" longitude="0"/><ContentObject><title>%s</title><description></description><contentUrl>%s</contentUrl>'
+               '<type>%d</type><mediaList>%s</mediaList></ContentObject></TimelineObject></SnsDataItem>'
+               % (x['tid'], u, int(now + x['t']), x.get('desc', ''), x.get('title', ''), x.get('url', ''), 3 if x.get('url') else (1 if media else 2), media))
+        c.execute("insert into SnsTimeLine(tid, user_name, content) values (?,?,?)", (x['tid'], u, xml))
+    for x in sns.get('top', []):
+        c.execute("insert into SnsTopItem_1(tid, username, summary, create_time, last_read_time, is_read) values (?,?,'',?,0,0)",
+                  (x['tid'], x['user'], int(now + x['t'])))
+    c.commit(); c.close()
+
+    for rel, pp in (('contact/contact.db', p), ('session/session.db', p2), ('message/message_0.db', p3), ('sns/sns.db', p4)):
         key = secrets.token_bytes(32)
         keys[rel] = key.hex()
         encrypt_db(pp, os.path.join(store, rel), key)
@@ -234,6 +253,43 @@ def watch_suite(cases, cfg, push, live, expect, label):
     T.check(not os.path.exists(os.path.join(push, 'spool.jsonl')) or not open(os.path.join(push, 'spool.jsonl')).read().strip(), '无 spool 积压')
 
 
+def sns_suite(cases, now):
+    """snsFeed：新动态推到发布人的私聊 topic（wake=false），红点表里没正文的进 pending，第 2 轮不重复。"""
+    print('[wx_watch·snsFeed] 首次 --once')
+    env, cfg, push = setup(cases, now, None, {'snsFeed': True}, {'snsfeed': {'since': int(now - 3600), 'pushed': {}, 'pending': {}, 'top_rowid': 0}})
+    Mock.got.clear()
+    evs = run_watch(None, cfg, 'snsFeed 第 1 轮')
+    T.check(not any(e.get('event', '').startswith('snsfeed_') and 'error' in e.get('event', '') for e in evs), 'snsFeed 无 snsfeed_*error',
+            json.dumps([e for e in evs if 'error' in e.get('event', '')], ensure_ascii=False)[:400])
+    got = {g['body']['payload'].get('chatId'): g for g in Mock.got if g['body']['payload'].get('event') == 'sns_post'}
+    T.check(set(got) == {e['chat'] for e in cases['expect_sns']}, 'snsFeed 推送的发布人集合正确（不推自己、不推开关前的旧动态、无私聊会话的也推）', str(sorted(got)))
+    for e in cases['expect_sns']:
+        g = got.get(e['chat'])
+        if not g:
+            continue
+        b = g['body']
+        T.check(b['source']['topicKey'] == topic_key('wx', e['chat']), '%s 朋友圈 topicKey = 私聊 topic' % e['chat'], b['source']['topicKey'])
+        T.check(b.get('wake') is False, '%s 朋友圈 wake=false' % e['chat'], repr(b.get('wake')))
+        T.check(b.get('title') == e['title'], '%s 朋友圈 title' % e['chat'], repr(b.get('title')))
+        for sub in e['contains']:
+            T.check(sub in b['message'], '%s 朋友圈正文含「%s」' % (e['chat'], sub[:30]), b['message'][:300])
+        pm = b['payload'].get('messages') or [{}]
+        T.check(len(pm) == 1 and pm[0].get('text', '').startswith('[朋友圈] ') and b['payload'].get('post', {}).get('tid'), '%s payload.messages/post' % e['chat'])
+    st = json.load(open(os.path.join(env, 'state.json')))
+    pend = sorted((st.get('snsfeed') or {}).get('pending', {}))
+    T.check(pend == cases['expect_sns_pending'], 'snsFeed 红点表里没正文的动态进 pending', str(pend))
+    n0 = len(Mock.got)
+    # 第 2 轮打开自动刷新：pending 非空、防抖 0 → 起刷新子进程（lockedUse=/usr/bin/false、不锁屏 → 子进程判定「有人在用」直接退出）
+    c = json.load(open(cfg)); c.update({'snsFeedRefresh': True, 'snsFeedDebounceSec': 0, 'snsFeedLockIfIdle': False}); json.dump(c, open(cfg, 'w'))
+    print('[wx_watch·snsFeed] 第 2 轮 --once（开自动刷新）')
+    evs2 = run_watch(None, cfg, 'snsFeed 第 2 轮')
+    T.check(len(Mock.got) == n0, 'snsFeed 第 2 轮不重复推送', str(len(Mock.got) - n0))
+    T.check(any(e.get('event') == 'snsfeed_refresh_start' for e in evs2), 'snsFeed 有待刷动态时起刷新子进程')
+    st2 = json.load(open(os.path.join(env, 'state.json')))
+    T.check((st2.get('snsfeed') or {}).get('last_refresh', 0) > 0, 'snsFeed 记录 last_refresh')
+    return env
+
+
 def main():
     cases = json.load(open(os.path.join(HERE, 'cases.json')))
     live = sys.argv[sys.argv.index('--live-profile') + 1] if '--live-profile' in sys.argv else None
@@ -251,6 +307,9 @@ def main():
         if not live:  # muteSync：免打扰/折叠也推并带 muted（live 模式不跑，免得在测试例程多建群）
             env2, cfg2, push2 = setup(cases, now, live, {'muteSync': True}, {'muted': cases['mute_sync_state']}); envs.append(env2)
             watch_suite(cases, cfg2, push2, live, cases['expect_pushes_mute_sync'], '·muteSync ')
+
+        if not live:
+            envs.append(sns_suite(cases, now))
 
         print('[wx_mcp] stdio 调用')
         p = subprocess.Popen([PY, '-u', os.path.join(CODE, 'wx_mcp.py')], cwd=CODE, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,

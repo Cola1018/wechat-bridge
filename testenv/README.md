@@ -20,9 +20,10 @@ git -C ~/.nia worktree add /tmp/wxwt HEAD && (cd /tmp/wxwt && 改代码) \
 ## 覆盖什么
 
 wx_watch：推送哪些会话（过滤私聊免打扰、免打扰群没 @ 我、公众号、文件传输助手、基线前旧消息、已接通通话）、topicKey、`wake`/`event`（self_reply=false，其余 human）、`source.mcp` 与 `X-Nia-Context-Keys`、正文逐行、`payload.messages` 的 from/avatar、zstd 压缩消息、位置消息三种情况（完整、poiname 为空、解析失败）、第二轮不重复推、无 spool 积压。另起一套环境开 `muteSync` 再跑一遍（`expect_pushes_mute_sync`）：私聊免打扰、免打扰群未 @ 我、折叠群也推，免打扰/折叠会话的首次推送带 `muted: true`、其余不带（只在状态变化时带）；默认模式断言推送不带 `muted`。
+snsFeed（朋友圈新动态，另起一套环境）：合成 sns.db（SnsTimeLine + SnsTopItem_1），断言新动态推到发布人的 `wx:<username>` topic、`wake:false`、title「微信私聊 · 名字」、正文含全文/链接/图数/动态ID；不推自己的、不推开关前的旧动态，没有私聊会话的人也推；红点表里没正文的进 pending；第 2 轮不重复推，开 `snsFeedRefresh` 后起刷新子进程（locked-use 指向 /usr/bin/false，子进程直接退出）。
 wx_mcp：`wx_recent_messages`（绑定会话 `_meta.niaTopicKey`）、`wx_search_messages`（显式 chatId，含群）、`wx_find_chats`。
 
-没覆盖：图片/视频/表情包上传（需要媒体文件和 message_resource.db）、语音转写、朋友圈、锁屏 GUI 工具。加新功能时把样例加进 `cases.json` 的 `messages` 和 `expect_*`。
+没覆盖：图片/视频/表情包上传（需要媒体文件和 message_resource.db）、语音转写、朋友圈互动（snsNotify）、朋友圈配图下载、锁屏 GUI 工具。加新功能时把样例加进 `cases.json` 的 `messages` 和 `expect_*`。
 
 ## 真实端到端（可选）
 
