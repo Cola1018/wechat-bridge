@@ -22,9 +22,26 @@
 !/testenv/*.py
 !/testenv/cases.json
 !/testenv/README.md
+!/wechat-reply-mcp/
+/wechat-reply-mcp/*
+!/wechat-reply-mcp/*.mjs
+!/wechat-reply-mcp/*.py
+!/wechat-reply-mcp/package.json
+!/wechat-reply-mcp/package-lock.json
+!/wechat-reply-mcp/mcp-extra.example.json
+!/wechat-reply-mcp/source-mcp-wechat.example.json
+!/wechat-reply-mcp/.env.example
+!/wechat-reply-mcp/README.md
+!/wechat-reply-mcp/test/
+/wechat-reply-mcp/test/*
+!/wechat-reply-mcp/test/*.mjs
 __pycache__/
+node_modules/
 # 明确排除（防误放进白名单目录）
+.env
+*.local.json
 profile*.json
 *.db
 plain/
+sns-video/
 !/wxconf.py

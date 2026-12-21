@@ -4,14 +4,14 @@
 
 ## 功能
 
-- **微信消息实时进 Nia Teams**：每个活跃单聊/群聊自动对应一个 Nia Teams 群，新消息实时推送给你选定的 Agent 跟进；免打扰会话、公众号等默认过滤不打扰。
+- **微信消息实时进 Nia Teams**：每个活跃单聊/群聊自动对应一个 Nia Teams 群，新消息实时推送给你选定的 Agent 跟进；默认过滤免打扰会话、公众号等不打扰，也可按需开启 `muteSync` 同步免打扰/折叠会话并在 Nia Teams 侧同步静音状态。
 - **支持全类型消息**：文字、图片、表情包、语音（支持转文字）、视频封面、链接与文件、合并转发记录、引用回复、位置（地点名、详细地址与坐标）、通话记录。
 - **随时让 Agent 查微信**：
   - 按名字、备注、拼音或群名查找联系人与群聊；
   - 往前翻聊天历史、在单个会话内搜索，或**跨所有会话全局搜索**（「之前谁跟我提过某事」）；
-  - 查看最近的图片、表情包和视频。
-- **朋友圈查看与互动提醒**：查看朋友圈时间线、按人筛选动态与配图，可选开启朋友圈点赞/评论互动推送。
-- **可选锁屏看原图与刷朋友圈**：挂接到 Nia Teams Mac 版后，可在你明确要求时于锁屏下提取微信原图或刷新朋友圈。
+  - 查看最近的图片、表情包和视频；了解某人的联系人卡片与共同群发言（`wx_person_context`）。
+- **朋友圈查看、动态同步与互动提醒**：查看朋友圈时间线、按人筛选动态、拉取配图与视频原片（`wx_moment_images` / `wx_moment_video`）；可选开启朋友圈互动推送（`snsNotify` / `snsToChat`）与新动态静默同步到发布人私聊（`snsFeed`）。
+- **可选锁屏看原图、刷朋友圈与点卡发消息**：挂接到 Nia Teams Mac 版后，可在你明确要求时于锁屏下提取微信原图或刷新朋友圈；需要由 Agent 拟回复并在你点卡确认后锁屏发微信/朋友圈点赞评论时，可启用同仓 [`wechat-reply-mcp/`](./wechat-reply-mcp/README.md)。
 
 > 随仓附带 AI Agent 使用说明：[`skills/wechat-history/SKILL.md`](./skills/wechat-history/SKILL.md)
 
@@ -113,13 +113,16 @@ cd ~/wechat-bridge
 常用配置项（均在 `wechat.config.json`，默认值见 `wxconf.py`）：
 
 - `mediaUpload`：推送时自动上传图片、表情和视频封面
-- `snsNotify`：开启朋友圈互动推送
+- `muteSync`：免打扰/折叠会话也推，并在静音状态变化时同步给 Nia Teams 群（默认 `false`）
+- `snsNotify`：开启朋友圈互动推送到 `sns:notify`（默认 `false`）
+- `snsToChat`：与自己有关的朋友圈赞/评论单独推到互动人的私聊 topic（需配合 `snsNotify`，默认 `false`）
+- `snsFeed`：朋友圈新动态静默推到发布人的私聊 topic（默认 `false`；可配合 `snsFeedRefresh` 自动锁屏刷新与 `snsFeedVideoMaxMB` 控制视频原片上传上限，默认 `10` MiB）
 - `mcpClientId`：同一例程下多台 Mac 各自区分的客户端 ID
 - `routineMcp`：是否经例程把本机 MCP 挂给云端（默认 `true`；Agent 本机直挂时设 `false`）
 - `ownerName`：MCP 工具说明里对本机主人的称呼
 - `pollIntervalSec`：轮询间隔（秒）
 
-本机额外的 MCP 服务器可写在 `push/mcp-extra.local.json`（格式 `{"mcpServers": {...}}`），`wx_listen` 启动时与 `wechat-history` 合并后挂给例程；`push/source-mcp-wechat.local.json` 存在时优先于仓库内的 `source-mcp-wechat.json`。两个 `.local.json` 都不进 git。
+本机额外的 MCP 服务器可写在 `push/mcp-extra.local.json`（格式 `{"mcpServers": {...}}`），`wx_listen` 启动时与 `wechat-history` 合并后挂给例程；`push/source-mcp-wechat.local.json` 存在时优先于仓库内的 `source-mcp-wechat.json`。两个 `.local.json` 都不进 git。例如挂载本仓的发消息与朋友圈互动 MCP（[`wechat-reply-mcp/`](./wechat-reply-mcp/README.md)）即通过这两个本地配置文件接入。
 
 不需要例程侧调本机 MCP 时，删掉 `push/source-mcp-wechat.json` 即可只保留单向推送。
 
@@ -151,7 +154,8 @@ node push/rw/node_modules/@nia-teams/routine-webhook/bin/nia-routine-webhook.mjs
 | `wxconf.py` / `wechat.config.example.json` | 统一读取本机配置与默认值（脚本以所在目录为仓库根解析相对路径） |
 | `wechat-db/wx_watch.py` | 定时解密本地库并推送新消息 |
 | `wechat-db/wx_mcp.py` | 只读微信 MCP（例程 listen 与 Nia Teams Mac 版共用） |
-| `wechat-db/wx_*.py`、`sns_*.py` | 图片、语音、合并转发、位置、附件上传、朋友圈、手动解密与可选锁屏操作（`wx_gui.py`） |
+| `wechat-db/wx_*.py`、`sns_*.py` | 图片、语音、合并转发、位置、附件上传、朋友圈动态/视频原片（`wx_sns_feed.py`）、手动解密与可选锁屏操作（`wx_gui.py`） |
+| `wechat-reply-mcp/` | 可选的发消息与朋友圈点赞/评论/回复 MCP 服务（TaskBar 点卡确认 + 锁屏执行 + Apple Vision OCR 核验 + 可选 `styleAdapter`，详见 [`wechat-reply-mcp/README.md`](./wechat-reply-mcp/README.md)） |
 | `push/` | supervise 守护、Webhook 推送、MCP 监听（运行时生成 `push/mcp-wechat.local.json`） |
 | `deploy/` | `install.sh`（连接授权、自检、安装自启）、LaunchAgent 模板 |
 | `skills/wechat-history/SKILL.md` | 给 AI Agent 的工具选用、消息格式与安全规则说明 |

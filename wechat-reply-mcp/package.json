@@ -1,0 +1,16 @@
+{
+  "name": "wechat-reply-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local Routine MCP server for TaskBar-confirmed Mac WeChat sending and Moments interaction, with an optional HTTP style adapter.",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "@nia-teams/mcp-sdk": "^0.1.2",
+    "zod": "^3.25.0"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "wechat-reply": {
+      "type": "http",
+      "url": "http://127.0.0.1:18736/mcp",
+      "headers": {
+        "X-Local-Bridge-Secret": "<contents of WECHAT_REPLY_SECRET_FILE>"
+      }
+    }
+  }
+}
