@@ -44,7 +44,7 @@ DEFAULTS = {
     'muteSync': False,       # 2026-12-19：免打扰/折叠会话也推，每次推送带 muted（服务端据此把 Teams 群设静音）；false = 旧规则跳过
     'snsNotify': False,      # 2026-11-30：朋友圈赞/评论/回复推到独立 topic sns:notify（wx_sns.py）
     'snsLikeBatchSec': 600,  # 赞攒多少秒合并成一条
-    'snsFeed': False,        # 2026-12-19：朋友圈新动态逐条推到发布人的私聊 topic wx:<username>（wx_sns_feed.py），wake=false
+    'snsFeed': False,        # 2026-12-19：朋友圈新动态逐条推到发布人的私聊 topic wx:<username>（wx_sns_feed.py），wake=false（只补进群，不顶排序不计未读）
     'snsFeedRefresh': False, # 红点表（SnsTopItem_1）有正文库没有的新动态时，锁屏刷一次朋友圈把正文拉下来
     'snsFeedDebounceSec': 120,   # 最早一条待刷动态等多久再刷（攒几条一起刷）
     'snsFeedMinGapSec': 600,     # 两次自动刷新最短间隔
@@ -53,6 +53,7 @@ DEFAULTS = {
     'snsFeedRefreshPages': 1,    # 刷新后往下翻几页（新动态在顶部，1 页够）
     'snsFeedMaxAgeHours': 24,    # 比这更早的动态（深翻补缓存进库的）不推
     'snsFeedImageLimit': 9,      # 每条最多传几张配图（mediaUpload 开着才传）
+    'snsFeedVideoMaxMB': 10,     # 视频动态原片不超过这么大就上传 mp4（服务端附件上限 10MiB），超了或 0 = 只传封面
     'snsFeedPostsPerRound': 5,   # 每轮最多推几条，其余下一轮（避免阻塞微信消息推送）
     'vipWakeChats': [],      # 按人分级白名单（填 chatId 或备注/群名）：未读新消息自动 wake=True 唤醒本机 Agent 总结+拟回复
     'digestGroups': [],      # 每晚 21:00 微信精华晚报关注的免打扰大群（填 chatId 或群名）

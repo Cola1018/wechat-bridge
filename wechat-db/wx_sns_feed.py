@@ -15,6 +15,8 @@
 （snsFeedLockIfIdle）；否则（有人在用电脑）跳过，下一轮再看。子进程不阻塞 wx_watch 主循环。
 配图（mediaUpload 开着时）：按 <media><url|thumb key token> 从微信 CDN 下载、ISAAC64 解密、上传例程附件，
 放进 payload.messages[0].attachments（与微信图片消息同一格式，Web 直接渲染）。
+视频（2026-12-19）：<media><type>6 的 <url> 在 *.video.qq.com，token 带在 URL 查询串里；下载后用 <enc key> 作种子的
+ISAAC64 密钥流 XOR 前 128KB 即得 mp4（封面 <thumb> 同一 key 整文件 XOR）。≤ snsFeedVideoMaxMB 传原片，否则只传封面。
 """
 import hashlib, html, json, os, re, sqlite3, subprocess, sys, tempfile, time, urllib.request, shutil
 
@@ -23,8 +25,10 @@ sys.path.insert(0, os.path.dirname(HERE))
 import wxconf
 
 REL = 'sns/sns.db'
-SNS_HOSTS = re.compile(r'^https?://[A-Za-z0-9.-]+\.(qpic\.cn|qlogo\.cn|weixin\.qq\.com|wechat\.com)(:\d+)?/')
+SNS_HOSTS = re.compile(r'^https?://[A-Za-z0-9.-]+\.(qpic\.cn|qlogo\.cn|weixin\.qq\.com|wechat\.com|video\.qq\.com)(:\d+)?/')
 IMG_MAX = 8 * 1024 * 1024
+VIDEO_MAX = 50 * 1024 * 1024
+VIDEO_ENC_LEN = 0x20000  # 朋友圈视频只加密前 128KB
 
 
 def _s(v):
@@ -50,11 +54,22 @@ def parse(x):
     for m in re.findall(r'<media>(.*?)</media>', co, re.S):
         mt = re.search(r'<type>(\d+)</type>', m)
         video = bool(mt and mt.group(1) == '6')
+        m = re.sub(r'<LivePhoto>.*?</LivePhoto>', '', m, flags=re.S)  # 实况照片按图片处理，内嵌的短视频不取
         t = re.search(r'<thumb([^>]*)>(.*?)</thumb>', m, re.S) if video else re.search(r'<url([^>]*)>(.*?)</url>', m, re.S)
         if not t and not video:
             t = re.search(r'<thumb([^>]*)>(.*?)</thumb>', m, re.S)
         if t:
-            medias.append({'video': video, 'attrs': dict(re.findall(r'(\w+)="([^"]*)"', t.group(1))), 'url': html.unescape(t.group(2).strip())})
+            md = {'video': video, 'attrs': dict(re.findall(r'(\w+)="([^"]*)"', t.group(1))), 'url': html.unescape(t.group(2).strip())}
+            enc = re.search(r'<enc key="(\d+)"', m)
+            if enc:
+                md['enc'] = enc.group(1)
+            v = re.search(r'<url([^>]*)>(.*?)</url>', m, re.S) if video else None
+            if v:
+                md['video_url'] = html.unescape(v.group(2).strip())
+                md['video_attrs'] = dict(re.findall(r'(\w+)="([^"]*)"', v.group(1)))
+                dur = re.search(r'<videoDuration>([\d.]+)</videoDuration>', m)
+                md['seconds'] = round(float(dur.group(1)), 1) if dur else None
+            medias.append(md)
     loc = re.search(r'<location [^>]*poiName="([^"]*)"', x)
     title = _xml(co, 'title')
     url = _xml(co, 'contentUrl')
@@ -85,23 +100,77 @@ def render(p, n_video):
     return '\n'.join(parts)
 
 
+class TooLarge(Exception):
+    pass
+
+
+def cdn_get(u, at, cap, timeout=15):
+    """从微信 CDN 下载。token 在属性里就拼到 URL 上；视频的 token 本来就在查询串里。地址不合规返回 None，超 cap 抛 TooLarge。"""
+    if not SNS_HOSTS.match(u):
+        return None
+    if at.get('token'):
+        u = u + ('&' if '?' in u else '?') + 'token=%s&idx=%s' % (at['token'], at.get('enc_idx') or '1')
+    elif 'token=' not in u:
+        return None
+    req = urllib.request.Request(u, headers={'User-Agent': 'MicroMessenger'})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read(cap + 1)
+    if len(raw) > cap:
+        raise TooLarge(cap)
+    return raw
+
+
+def _seeds(media, at):
+    return [k for k in dict.fromkeys((at.get('key'), media.get('enc'))) if k and k.isdigit()]
+
+
+def _xor(raw, seed, n):
+    sys.path.insert(0, HERE)
+    import wx_isaac64
+    n = min(n, len(raw))
+    ks = wx_isaac64.keystream(int(seed), n)
+    return bytes(a ^ b for a, b in zip(raw[:n], ks)) + raw[n:]
+
+
+def is_mp4(raw):
+    return bool(raw) and raw[4:8] == b'ftyp'
+
+
 def fetch_image(media):
     """下载并解密一张朋友圈图（或视频封面），返回 bytes；失败返回 None。"""
     sys.path.insert(0, HERE)
-    import wx_isaac64, wx_media
-    at, u = media['attrs'], media['url']
-    if not SNS_HOSTS.match(u) or not at.get('token'):
+    import wx_media
+    at = media['attrs']
+    try:
+        raw = cdn_get(media['url'], at, IMG_MAX)
+    except TooLarge:
         return None
-    req = urllib.request.Request(u + ('&' if '?' in u else '?') + 'token=%s&idx=%s' % (at['token'], at.get('enc_idx') or '1'),
-                                 headers={'User-Agent': 'MicroMessenger'})
-    with urllib.request.urlopen(req, timeout=15) as r:
-        raw = r.read(IMG_MAX + 1)
-    if len(raw) > IMG_MAX:
+    if not raw:
         return None
-    if not wx_media.sniff(raw)[0] and at.get('key'):
-        ks = wx_isaac64.keystream(int(at['key']), len(raw))
-        raw = bytes(a ^ b for a, b in zip(raw, ks))
-    return raw if wx_media.sniff(raw)[0] else None
+    if wx_media.sniff(raw)[0]:
+        return raw
+    for k in _seeds(media, at):  # 图片：<url key>；视频封面：<enc key>（thumb 的 key 属性为空）
+        d = _xor(raw, k, len(raw))
+        if wx_media.sniff(d)[0]:
+            return d
+    return None
+
+
+def fetch_video(media, cap=VIDEO_MAX):
+    """下载并解密朋友圈视频原片，返回 mp4 bytes；地址缺失/解不开返回 None，超 cap 抛 TooLarge。"""
+    if not media.get('video_url'):
+        return None
+    at = media.get('video_attrs') or {}
+    raw = cdn_get(media['video_url'], at, cap, timeout=60)
+    if not raw:
+        return None
+    if is_mp4(raw):
+        return raw
+    for k in _seeds(media, at):
+        d = _xor(raw, k, VIDEO_ENC_LEN)
+        if is_mp4(d):
+            return d
+    return None
 
 
 def attach_images(tid, ct, p, limit, uploader, log):
@@ -110,9 +179,26 @@ def attach_images(tid, ct, p, limit, uploader, log):
     out = []
     tmp = tempfile.mkdtemp(prefix='wxsnsfeed-'); os.chmod(tmp, 0o700)
     try:
+        vmax = int(float(wxconf.get('snsFeedVideoMaxMB')) * 1024 * 1024)
         for i, m in enumerate(p['medias'][:limit]):
             try:
-                raw = fetch_image(m)
+                if m['video'] and vmax > 0:
+                    try:
+                        raw = fetch_video(m, vmax)
+                    except TooLarge:
+                        raw = None
+                        log({'event': 'snsfeed_media_skip', 'index': i, 'reason': 'video_too_large'})
+                    except Exception as e:
+                        raw = None
+                        log({'event': 'snsfeed_media_error', 'index': i, 'stage': 'video', 'error': repr(e)[:200]})
+                    if raw:
+                        name = 'moment-%s-%d.mp4' % (time.strftime('%Y%m%d-%H%M%S', time.localtime(ct)), i + 1)
+                        resp = uploader(raw, name, 'wxsns-%s' % hashlib.sha256(('%s|%d|video' % (tid, i)).encode()).hexdigest()[:40])
+                        if isinstance(resp, dict) and resp.get('url'):
+                            out.append(resp)
+                            log({'event': 'snsfeed_media_video', 'index': i, 'bytes': len(raw)})
+                            continue
+                raw = fetch_image(m)  # 图片，或视频没拿到原片时退回封面
                 raw = wx_media._shrink(raw, tmp) if raw else None
                 mime, ext = wx_media.sniff(raw or b'')
                 if not mime:

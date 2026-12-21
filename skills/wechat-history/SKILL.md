@@ -20,7 +20,7 @@ MCP 服务器 `wechat-history`（`wechat-db/wx_mcp.py`）只读查询本机解�
 - 在某会话内搜关键词：`wx_search_messages(keyword, chatId?, context<=5)`
 - 跨所有会话搜关键词（「谁跟我提过…」）：`wx_global_search(keyword, sinceDays?, chatId?)`
 - 查最近的图片、表情包、视频：`wx_recent_images` / `wx_recent_stickers` / `wx_recent_videos`（`minutes` 控制时间范围）
-- 查朋友圈时间线、单条全文与配图：`wx_moments(sinceHours?, user?, tid?)`；配图用 `wx_moment_images(tid)`（从微信 CDN 拉图，不操作界面）
+- 查朋友圈时间线、单条全文与配图/视频：`wx_moments(sinceHours?, user?, tid?)`；配图用 `wx_moment_images(tid)`、视频原片用 `wx_moment_video(tid, includeVideo?)`（从微信 CDN 拉取解密，不操作界面）
 - 图片看不清要高清原图：先调 `wx_image_original(chatId, time)`。原图已在本机时直接返回；若返回 `status: need_click` 及聊天窗口截图和 `window` 尺寸，则从截图定位目标图片气泡中心，按 `截图像素 / (截图宽 / window.width)` 换算为相对窗口左上角的 logical pt 作为 `(x, y)`，再调 `wx_image_click(chatId, time, x, y)` 点开触发微信下载原图（图片不在可见区时不要乱点，如实告知用户）
 - 让微信刷新朋友圈：`wx_refresh_moments()`
 - 了解某个人（默认本群绑定的私聊对象，也可传 wxid）：`wx_person_context(chatId?, groupLimit?, mentionLimit?, sinceDays?)` 返回联系人卡片（备注、昵称、微信号、性别、地区、签名、标签）、私聊条数与首末时间、共同群及他在各群的发言数、他在共同群的最近发言、群里别人 @/引用/提到他的消息

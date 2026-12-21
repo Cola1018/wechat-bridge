@@ -116,6 +116,8 @@ def _sticker(xml):
 def upload(profile_path, raw, name, idem):
     p = json.load(open(profile_path))
     mime, _ = sniff(raw)
+    if not mime and raw[4:8] == b'ftyp':  # 2026-12-19：朋友圈视频原片
+        mime = 'video/mp4'
     b = uuid.uuid4().hex
     body = (('--%s\r\nContent-Disposition: form-data; name="file"; filename="%s"\r\nContent-Type: %s\r\n\r\n' % (b, name, mime)).encode()
             + raw + ('\r\n--%s--\r\n' % b).encode())
