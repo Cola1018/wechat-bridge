@@ -58,7 +58,7 @@ def lu(*args, check=True, retries=4):
         if not check:
             return None
         if p.returncode == 75:
-            raise GuiError('yield', '有人正在使用电脑，已让位（locked-use 75）')
+            raise GuiError('yield', '锁屏通道被中断（键鼠输入或显示器检测失败，locked-use 75），约 1 分钟冷却后再点即可')
         if p.returncode == 76:
             raise GuiError('expired', '锁屏操作租约过期/已重新锁屏（locked-use 76）')
         raise GuiError('locked_use', 'locked-use %s 失败 rc=%s：%s' % (args[0], p.returncode, err))
