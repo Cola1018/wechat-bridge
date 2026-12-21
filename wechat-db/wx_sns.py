@@ -9,7 +9,7 @@
 游标用 local_id（create_time 会乱序，同步晚到的记录时间更早）；首次只建基线不补推历史。
 评论/回复：本轮新增合并成一条立即推；赞：攒 snsLikeBatchSec（默认 600s）后按动态汇总成一条。两者都是 wake="human"。
 """
-import json, re, sqlite3, time
+import hashlib, json, re, sqlite3, time
 
 TOPIC = ('sns', 'notify')
 TITLE = '朋友圈互动'
@@ -86,8 +86,10 @@ def _feed_label(f, self_id, names, actor=None):
     return '%s的「%s」' % (who, f['summary'])
 
 
-def poll(state, *, decrypt, mt, names, heads, self_id, push, log, batch_sec=600, dry=False, dry_hours=0, force_flush=False):
-    """每轮调用一次。state 是 wx_watch 的 state dict（就地修改 state['sns']，由调用方落盘）。"""
+def poll(state, *, decrypt, mt, names, heads, self_id, push, log, batch_sec=600, dry=False, dry_hours=0, force_flush=False, push_chat=None):
+    """每轮调用一次。state 是 wx_watch 的 state dict（就地修改 state['sns']，由调用方落盘）。
+    push_chat(topic_parts, message, title, payload, idem)：可选（snsToChat，2026-12-19），把跟我有关的赞/评论（scope mine/reply）
+    另外逐条推到互动人的私聊 topic wx:<fromId>，和他的微信私聊、朋友圈新动态同一个群；sns:notify 汇总照旧。"""
     st = state.setdefault('sns', {})
     now = time.time()
     m = mt(REL)
@@ -120,7 +122,7 @@ def poll(state, *, decrypt, mt, names, heads, self_id, push, log, batch_sec=600,
                 mine = bool(f) and f['owner'] == self_id
                 reply_me = typ == 2 and _pb_str(ref, 1) == self_id
                 scope = 'mine' if mine and not reply_me else ('reply' if reply_me else 'also')
-                rows.append({'ts': ct, 'time': _hm(ct, now), 'kind': 'like' if typ == 1 else 'comment',
+                rows.append({'_lid': lid, 'ts': ct, 'time': _hm(ct, now), 'kind': 'like' if typ == 1 else 'comment',
                              'scope': scope, 'from': names.get(fr) or _s(nick) or fr, 'fromId': fr, 'avatar': heads.get(fr, ''),
                              'text': _s(content)[:300] if typ == 2 else '', 'feed': f and {'tid': f['tid'], 'owner': names.get(f['owner'], f['owner']) if f['owner'] != self_id else '我',
                                                                                           'mine': mine, 'summary': f['summary']},
@@ -129,8 +131,37 @@ def poll(state, *, decrypt, mt, names, heads, self_id, push, log, batch_sec=600,
             con.close()
         st['mt'] = m
 
+    if push_chat:
+        for r in rows:
+            if r['scope'] == 'also':
+                continue
+            if r['kind'] == 'like':
+                act = '赞了%s' % r['feedLabel']
+            elif r['scope'] == 'reply':
+                act = '在%s回复你：%s' % (r['feedLabel'], r['text'])
+            else:
+                act = '评论了%s：%s' % (r['feedLabel'], r['text'])
+            msg = '[朋友圈] %s：\n- %s %s%s' % (r['from'], r['time'], act, _ref(r))
+            item = {'time': r['time'], 'from': r['from'], 'avatar': r['avatar'], 'self': False, 'type': 1, 'at_me': False,
+                    'text': '[朋友圈] %s %s' % ('赞了' if r['kind'] == 'like' else ('回复你' if r['scope'] == 'reply' else '评论了'),
+                                               (r['feed'] or {}).get('summary', '') if r['kind'] == 'like' else r['text'])}
+            payload = {'source': 'wechat', 'event': 'sns_' + r['kind'], 'chatId': r['fromId'], 'chat': r['from'], 'group': False,
+                       'messages': [item], 'interaction': _clean(r)}
+            idem = 'wxsns-act-' + hashlib.sha256(('%s|%s' % (r['fromId'], r['_lid'])).encode()).hexdigest()[:32]
+            if dry:
+                log({'event': 'dry_run', 'kind': 'sns_to_chat', 'topic': 'wx:' + r['fromId'], 'message': msg, 'payload': payload})
+                continue
+            try:
+                push_chat(('wx', r['fromId']), msg, '微信私聊 · %s' % r['from'], payload, idem)
+            except Exception as e:
+                log({'event': 'sns_chat_push_error', 'from': r['fromId'], 'error': repr(e)[:300]})
+
+        rows = [r for r in rows if r['scope'] == 'also']  # 跟我有关的已进个人群，汇总群（sns:notify）只留别人帖子下的互动
+
     comments = [r for r in rows if r['kind'] == 'comment']
     likes = st.setdefault('pending_likes', [])
+    if push_chat:  # 改版前已排队的「跟我有关」的赞也剔掉
+        likes[:] = [r for r in likes if r.get('scope') == 'also']
     for r in rows:
         if r['kind'] == 'like':
             if not likes:
@@ -188,4 +219,4 @@ def _hm(ts, now):
 
 
 def _clean(r):
-    return {k: v for k, v in r.items() if k not in ('ts', 'feedLabel')}
+    return {k: v for k, v in r.items() if k not in ('ts', 'feedLabel', '_lid')}

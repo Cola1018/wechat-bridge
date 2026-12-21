@@ -45,6 +45,7 @@ DEFAULTS = {
     'snsNotify': False,      # 2026-11-30：朋友圈赞/评论/回复推到独立 topic sns:notify（wx_sns.py）
     'snsLikeBatchSec': 600,  # 赞攒多少秒合并成一条
     'snsFeed': False,        # 2026-12-19：朋友圈新动态逐条推到发布人的私聊 topic wx:<username>（wx_sns_feed.py），wake=false（只补进群，不顶排序不计未读）
+    'snsToChat': False,      # 2026-12-19：跟我有关的朋友圈赞/评论另外逐条推到互动人的私聊 topic wx:<username>（wx_sns.py push_chat），wake=human（顶排序+未读，不唤醒 Agent）
     'snsFeedRefresh': False, # 红点表（SnsTopItem_1）有正文库没有的新动态时，锁屏刷一次朋友圈把正文拉下来
     'snsFeedDebounceSec': 120,   # 最早一条待刷动态等多久再刷（攒几条一起刷）
     'snsFeedMinGapSec': 600,     # 两次自动刷新最短间隔

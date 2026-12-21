@@ -502,6 +502,7 @@ def main():
                     wx_sns.poll(state, decrypt=dec_once, mt=mt, names=names, heads=heads, self_id=SELF, log=log,
                                 push=lambda msg, title, payload: routine_push.push(routine_push.topic_key(*wx_sns.TOPIC), msg, title=title, payload=payload, wake='human'),
                                 batch_sec=int(wxconf.get('snsLikeBatchSec')), dry=dry,
+                                push_chat=(lambda parts, msg, title, payload, idem: routine_push.push(routine_push.topic_key(*parts), msg, title=title, payload=payload, idem=idem, wake='human')) if wxconf.get('snsToChat') else None,
                                 dry_hours=float(sys.argv[sys.argv.index('--dry-since-hours') + 1]) if dry and '--dry-since-hours' in sys.argv else 0)
                 except Exception as e:
                     log({'event': 'sns_error', 'error': repr(e)})
