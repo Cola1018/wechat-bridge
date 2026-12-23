@@ -785,7 +785,8 @@ function createWechatReplyMcpServer() {
     if (!t || t.error) {
       return { isError: true, content: [{ type: "text", text: `找不到这条朋友圈动态：${t?.error || "未知错误"}` }] };
     }
-    if (!t.feedSummary || t.feedSummary.startsWith("[")) {
+    const isLinkWithTitle = t.feedSummary?.startsWith("[链接] ") && t.feedSummary.slice("[链接] ".length).trim().length > 0;
+    if (!t.feedSummary || (t.feedSummary.startsWith("[") && !isLinkWithTitle)) {
       return { isError: true, content: [{ type: "text", text: "这条动态没有文字，时间线里没法可靠定位，暂不支持" }] };
     }
     if (action === "like" && t.liked) {

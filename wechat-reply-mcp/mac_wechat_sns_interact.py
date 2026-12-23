@@ -101,7 +101,9 @@ def interact(req):
     message = str(req.get("message") or "").strip()
     if action not in ("like", "comment") or not (name and feed_tid):
         raise SendError("bad_request", "缺少目标动态信息")
-    if not summary or summary.startswith("["):
+    is_link = summary.startswith("[链接] ")
+    match_text = summary[len("[链接] "):].strip() if is_link else summary
+    if not match_text or (not is_link and summary.startswith("[")):
         raise SendError("no_text", "这条动态没有文字，没法在时间线里可靠定位，已拒绝")
     if action == "comment" and not dry and not message:
         raise SendError("bad_request", "缺少评论内容")
@@ -209,11 +211,22 @@ def interact(req):
                         target = (None, left[0])
                         break
                     pending = None
+                # 纯链接卡片左侧有缩略图，标题右移约 60pt、y 偏移约 45pt，且头像里可能混入 OCR 文字
+                max_dy = 85 if is_link else 60
+                min_dx, max_dx = (-10, 100) if is_link else (-30, 30)
+                body_limit = 8 if is_link else 4
                 for i, it in enumerate(items):
                     if not name_ok(it["text"], name) or it["x"] > 120:
                         continue
-                    if not any(4 <= jt["y"] - it["y"] <= 60 and abs(jt["x"] - it["x"]) <= 30 and snippet_ok(jt["text"], summary, 6)
-                               for jt in items[i + 1:i + 4]):
+                    matched = False
+                    for jt in items[i + 1:i + 1 + body_limit]:
+                        dy = jt["y"] - it["y"]
+                        if dy > max_dy:
+                            break
+                        if dy >= 4 and min_dx <= jt["x"] - it["x"] <= max_dx and snippet_ok(jt["text"], match_text, 6):
+                            matched = True
+                            break
+                    if not matched:
                         continue
                     tl = None
                     for jt in items[i + 1:]:
