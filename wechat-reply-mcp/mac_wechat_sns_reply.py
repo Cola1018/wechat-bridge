@@ -37,7 +37,9 @@ CAL = {
 
 
 def norm(s):
-    return ms.norm_title(s or "")
+    t = ms.norm_title(s or "")
+    # Vision OCR reads multiplication signs ("×") as ASCII "x" in Moments captions.
+    return re.sub(r"[×✕✖]", "x", t)
 
 
 def ocr(png, scale, rect=None):
@@ -79,6 +81,49 @@ def snippet_ok(line, comment, n=6):
 def name_ok(text, name):
     a, b = norm(text), norm(name)
     return bool(a) and bool(b) and (a == b or (len(b) >= 3 and a.startswith(b) and len(a) <= len(b) + 2))
+
+
+def join_ocr_lines(items):
+    """按基线 y 聚类成行（容差 6pt），行内按 x 从左到右拼接，避免 OCR 同行 boxes 因 round(y) 抖动乱序。"""
+    lines = []
+    for it in sorted(items, key=lambda x: (x["y"], x["x"])):
+        if lines and abs(it["y"] - lines[-1][0]) <= 6:
+            lines[-1][1].append(it)
+        else:
+            lines.append([it["y"], [it]])
+    out = []
+    for _, row in lines:
+        row.sort(key=lambda x: x["x"])
+        out.append("".join(i["text"] for i in row))
+    return "".join(out)
+
+
+def paste_matches(items, message):
+    """核验输入框 OCR 文本是否包含待发内容（fail-closed，同时容忍中英边界单个 OCR 差异）。"""
+    non_btn = [i for i in items if norm(i["text"]) != "发送"]
+    body = norm(join_ocr_lines(non_btn))
+    msg = norm(message)
+    if not body or not msg:
+        return False, body
+    head = msg[:min(6, len(msg))]
+    if head in body:
+        return True, body
+    tail_clean = re.sub(r"[?？。！!.,，~～]+$", "", msg)
+    if len(msg) >= 8 and len(tail_clean) >= 6 and msg[:4] in body and tail_clean[-3:] in body:
+        return True, body
+    return False, body
+
+
+def save_fail_debug(payload):
+    """把失败时的本机 OCR 诊断写入 0700 状态目录（0600，覆盖写）。"""
+    try:
+        os.makedirs(ms.LOCK_DIR, mode=0o700, exist_ok=True)
+        path = os.path.join(ms.LOCK_DIR, "last-sns-reply-fail.json")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
 
 
 def find_comment(items, name, comment):
@@ -260,7 +305,7 @@ def reply_sns(req):
 
             # 5. 点评论，核验底部出现「回复 <名字>」输入框
             box = False
-            bottom = (0, wh - 200, mw["w"], wh)
+            bottom = (0, max(0, wh - 220), mw["w"], wh)
             for attempt in range(3):
                 click(mw, target["x"] + min(target["w"] * 0.75, 150), target["y"] + target["h"] / 2); time.sleep(1.2)
                 items = shot(mw, bottom)
@@ -279,15 +324,49 @@ def reply_sns(req):
                 key(mw, "Escape")
                 return {"ok": True, "dryRun": True, "steps": steps}
 
-            # 6. 粘贴并点「发送」
-            ms.set_clipboard_text(message); time.sleep(0.1)
-            key(mw, "cmd+v"); time.sleep(0.7)
-            items = shot(mw, bottom)
-            send_btn = [i for i in items if norm(i["text"]) == "发送"]
-            body = "".join(i["text"] for i in items if norm(i["text"]) != "发送")
-            if not send_btn or norm(message)[:6] not in norm(body):
+            # 6. 粘贴并点「发送」（留足剪贴板生效时间；若输入框仍空且占位符还在，点一次占位符重试一次，绝不重复粘贴）
+            paste_items = items
+            send_btn = []
+            body = ""
+            ok_paste = False
+            for paste_try in range(2):
+                if paste_try == 1:
+                    ph_now = [
+                        i for i in paste_items
+                        if norm(i["text"]).startswith(norm("回复"))
+                        and name_ok(re.sub(r"^回复\s*", "", i["text"]), name)
+                    ]
+                    has_partial = bool(norm(message)[:3]) and norm(message)[:3] in body
+                    if not (send_btn and ph_now and not has_partial):
+                        break
+                    p0 = ph_now[-1]
+                    click(mw, p0["x"] + min(40, p0["w"] / 2), p0["y"] + p0["h"] / 2); time.sleep(0.4)
+                ms.set_clipboard_text(message); time.sleep(0.25)
+                key(mw, "cmd+v"); time.sleep(0.9)
+                paste_items = shot(mw, bottom)
+                send_btn = [i for i in paste_items if norm(i["text"]) == "发送"]
+                ok_paste, body = paste_matches(paste_items, message)
+                if send_btn and ok_paste:
+                    break
+            if not send_btn or not ok_paste:
+                ocr_summary = " | ".join(i["text"] for i in paste_items)
+                save_fail_debug({
+                    "ts": int(time.time()),
+                    "steps": steps,
+                    "sendBtnFound": bool(send_btn),
+                    "pasteOk": ok_paste,
+                    "messageNorm": norm(message),
+                    "bodyNorm": body,
+                    "bottomRect": list(bottom),
+                    "items": paste_items,
+                })
                 key(mw, "Escape")
-                raise SendError("paste_unverified", "输入框里没看到要发的内容或没找到「发送」，已停止")
+                raise SendError(
+                    "paste_unverified",
+                    "输入框里没看到要发的内容或没找到「发送」，已停止（send=%s, pasteOk=%s, ocr=%s）"
+                    % (bool(send_btn), ok_paste, ocr_summary[-120:]),
+                    detail=[i["text"] for i in paste_items][:20],
+                )
             b = send_btn[-1]
             click(mw, b["x"] + b["w"] / 2, b["y"] + b["h"] / 2); time.sleep(2.0)
             steps.append("sent_click")
