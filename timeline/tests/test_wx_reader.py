@@ -504,3 +504,266 @@ class WxReaderTests(unittest.IsolatedAsyncioTestCase):
             with patch.dict(os.environ, {"WECHAT_CONFIG": "~/wechat.config.json", "HOME": str(fake_home)}):
                 reader = wxr.create_reader()
                 self.assertEqual(reader._config_path, tilde_cfg)
+
+    async def test_inplace_self_anchor_updates_converge_catalog_and_hydrate(self):
+        import os, sqlite3, tempfile
+        from pathlib import Path
+        from timeline import wx_reader as wxr
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plain = root / "plain"
+            plain.mkdir(mode=0o700)
+            ddir = root / "wx" / "wxid_self_1" / "db_storage"
+            ddir.mkdir(parents=True)
+            cfg = root / "wechat.json"
+            keys = root / "keys.json"
+            keys.write_text(json.dumps({"wxid": "wxid_self_1", "keys_by_db": {
+                "session/session.db": "00" * 32,
+                "contact/contact.db": "00" * 32,
+                "message/message_0.db": "00" * 32,
+            }}), encoding="utf-8")
+            cfg.write_text(json.dumps({
+                "wxid": "wxid_self_1", "selfId": "wxid_self", "wechatDataDir": str(root / "wx"), "dbKeysFile": str(keys),
+            }), encoding="utf-8")
+
+            def tbl_for(u):
+                return "Msg_" + hashlib.md5(u.encode("utf-8")).hexdigest()
+
+            c = sqlite3.connect(plain / "contact.db")
+            c.execute("CREATE TABLE contact(username TEXT, remark TEXT, nick_name TEXT, small_head_url TEXT, big_head_url TEXT, flag INT, chat_room_notify INT)")
+            c.execute("CREATE TABLE stranger(username TEXT, remark TEXT, nick_name TEXT, small_head_url TEXT, big_head_url TEXT)")
+            c.executemany("INSERT INTO contact VALUES(?,?,?,?,?,?,?)", [
+                ("peer_status", "Peer Status", "", "", "", 0, 1),
+                ("peer_nostatus", "Peer NoStatus", "", "", "", 0, 1),
+                ("filehelper", "File Helper", "", "", "", 0, 1),
+            ])
+            c.commit(); c.close()
+
+            c = sqlite3.connect(plain / "session.db")
+            c.execute("CREATE TABLE SessionTable(username TEXT, summary TEXT, last_timestamp INT, last_msg_type INT, last_msg_sub_type INT, last_msg_sender TEXT, last_sender_display_name TEXT)")
+            c.executemany("INSERT INTO SessionTable VALUES(?,?,?,?,?,?,?)", [
+                ("peer_status", "hi", 1500, 1, 0, "peer_status", ""),
+                ("peer_nostatus", "hi", 1500, 1, 0, "peer_nostatus", ""),
+                ("filehelper", "note", 1500, 1, 0, "wxid_self", ""),
+            ])
+            c.commit(); c.close()
+
+            c = sqlite3.connect(plain / "message_0.db")
+            c.execute("CREATE TABLE Name2Id(user_name TEXT)")
+            c.executemany("INSERT INTO Name2Id(user_name) VALUES(?)", [("wxid_self",), ("peer_status",), ("peer_nostatus",)])
+            # Table WITH status column
+            c.execute(
+                f"CREATE TABLE {tbl_for('peer_status')}(local_id INTEGER PRIMARY KEY, server_id INT, local_type INT, sort_seq INT, real_sender_id INT, create_time INT, status INT, message_content TEXT, WCDB_CT_message_content INT)"
+            )
+            c.executemany(f"INSERT INTO {tbl_for('peer_status')} VALUES(?,?,?,?,?,?,?,?,?)", [
+                (1, 501, 1, 100, 2, 1000, 3, "incoming-1", 0),
+                # Self message initially written with server_id=0, status=0 (not yet a valid self anchor)
+                (2, 0, 1, 200, 1, 1200, 0, "self-sending", 0),
+            ])
+            # Table WITHOUT status column
+            c.execute(
+                f"CREATE TABLE {tbl_for('peer_nostatus')}(local_id INTEGER PRIMARY KEY, server_id INT, local_type INT, sort_seq INT, real_sender_id INT, create_time INT, message_content TEXT, WCDB_CT_message_content INT)"
+            )
+            c.executemany(f"INSERT INTO {tbl_for('peer_nostatus')} VALUES(?,?,?,?,?,?,?,?)", [
+                (1, 601, 1, 100, 3, 1000, "incoming-ns", 0),
+                (2, 0, 1, 200, 1, 1200, "self-ns-sending", 0),
+            ])
+            # filehelper with self row (must stay excluded and match fingerprint)
+            c.execute(
+                f"CREATE TABLE {tbl_for('filehelper')}(local_id INTEGER PRIMARY KEY, server_id INT, local_type INT, sort_seq INT, real_sender_id INT, create_time INT, status INT, message_content TEXT, WCDB_CT_message_content INT)"
+            )
+            c.execute(f"INSERT INTO {tbl_for('filehelper')} VALUES(1, 701, 1, 300, 1, 1500, 2, 'self-fh', 0)")
+            c.commit(); c.close()
+
+            reader = wxr.WeChatReader(config_path=cfg, plain_dir=plain)
+            reader._inventory_ok = True
+            rev_seq = [1]
+            reader._sync_locked = lambda: f"rev-{rev_seq[0]}"
+            adapter = WeChatAdapter(reader, poll_interval=0.01)
+
+            since_iso = datetime.fromtimestamp(900, tz=timezone.utc).isoformat()
+            t_ps = timeline_id(reader._account_key, (False, "peer_status"))
+            t_ns = timeline_id(reader._account_key, (False, "peer_nostatus"))
+
+            def bump_msg0():
+                st = (plain / "message_0.db").stat()
+                os.utime(plain / "message_0.db", ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+                rev_seq[0] += 1
+
+            # Initial catalog build
+            res0 = await adapter.list_timelines({"since": since_iso, "readWatermarks": {}, "page": {"limit": 50, "archived": False}})
+            rows0 = {r["timelineId"]: r for r in res0["items"]}
+            self.assertEqual(rows0[t_ps]["unreadCount"], 1)
+            self.assertEqual(rows0[t_ns]["unreadCount"], 1)
+
+            # Verify fingerprint parity (touching mtime without SQL mutation must NOT rescan any table)
+            bump_msg0()
+            with patch.object(reader, "_scan_msg_table_state", wraps=reader._scan_msg_table_state) as scan_spy:
+                cat_noop, diff_noop, _ = await reader.refresh_catalog(reader._account_key, adapter._catalog.active_since)
+                self.assertEqual(diff_noop, ())
+                self.assertEqual(scan_spy.call_count, 0)
+                adapter._catalog = cat_noop
+
+            # 1) In-place update: server_id 0 -> 950, status 0 -> 2 (count/max_lid/max_seq unchanged!)
+            c = sqlite3.connect(plain / "message_0.db")
+            c.execute(f"UPDATE {tbl_for('peer_status')} SET server_id=950, status=2 WHERE local_id=2")
+            c.commit(); c.close()
+            bump_msg0()
+            cat1, diff1, _ = await reader.refresh_catalog(reader._account_key, adapter._catalog.active_since)
+            self.assertEqual(diff1, (t_ps,))
+            adapter._catalog = cat1
+            _snap1, idx_sig1, _loc1 = await reader.scoped_index(reader._account_key, t_ps)
+            self.assertEqual(cat1.sessions[t_ps].sig, idx_sig1)
+            page1 = await adapter.read_timeline({"timelineId": t_ps, "since": since_iso})
+            self.assertEqual(page1["row"]["unreadCount"], 0)
+            self.assertEqual([it["content"] for it in page1["items"]], ["incoming-1", "self-sending"])
+
+            # 2) In-place update: status 2 -> 5 (failed) then 5 -> 2 (resent)
+            c = sqlite3.connect(plain / "message_0.db")
+            c.execute(f"UPDATE {tbl_for('peer_status')} SET status=5 WHERE local_id=2")
+            c.commit(); c.close()
+            bump_msg0()
+            cat2, diff2, _ = await reader.refresh_catalog(reader._account_key, adapter._catalog.active_since)
+            self.assertEqual(diff2, (t_ps,))
+            adapter._catalog = cat2
+            _snap2, idx_sig2, _loc2 = await reader.scoped_index(reader._account_key, t_ps)
+            self.assertEqual(cat2.sessions[t_ps].sig, idx_sig2)
+            page2 = await adapter.read_timeline({"timelineId": t_ps, "since": since_iso})
+            self.assertEqual(page2["row"]["unreadCount"], 1)
+
+            c = sqlite3.connect(plain / "message_0.db")
+            c.execute(f"UPDATE {tbl_for('peer_status')} SET status=2 WHERE local_id=2")
+            c.commit(); c.close()
+            bump_msg0()
+            cat3, diff3, _ = await reader.refresh_catalog(reader._account_key, adapter._catalog.active_since)
+            self.assertEqual(diff3, (t_ps,))
+            adapter._catalog = cat3
+            page3 = await adapter.read_timeline({"timelineId": t_ps, "since": since_iso})
+            self.assertEqual(page3["row"]["unreadCount"], 0)
+
+            # 3) In-place recall: local_type 1 -> 10002 and 1 -> 10000 both invalidate self anchor
+            for recall_type in (10002, 10000):
+                c = sqlite3.connect(plain / "message_0.db")
+                c.execute(f"UPDATE {tbl_for('peer_status')} SET local_type=? WHERE local_id=2", (recall_type,))
+                c.commit(); c.close()
+                bump_msg0()
+                cat_r, diff_r, _ = await reader.refresh_catalog(reader._account_key, adapter._catalog.active_since)
+                self.assertEqual(diff_r, (t_ps,))
+                adapter._catalog = cat_r
+                _snap_r, idx_sig_r, _loc_r = await reader.scoped_index(reader._account_key, t_ps)
+                self.assertEqual(cat_r.sessions[t_ps].sig, idx_sig_r)
+                page_r = await adapter.read_timeline({"timelineId": t_ps, "since": since_iso})
+                self.assertEqual(page_r["row"]["unreadCount"], 1)
+
+                c = sqlite3.connect(plain / "message_0.db")
+                c.execute(f"UPDATE {tbl_for('peer_status')} SET local_type=1 WHERE local_id=2")
+                c.commit(); c.close()
+                bump_msg0()
+                cat4, diff4, _ = await reader.refresh_catalog(reader._account_key, adapter._catalog.active_since)
+                self.assertEqual(diff4, (t_ps,))
+                adapter._catalog = cat4
+
+            # 4) Table WITHOUT status column: server_id 0 -> 960 in-place update converges
+            c = sqlite3.connect(plain / "message_0.db")
+            c.execute(f"UPDATE {tbl_for('peer_nostatus')} SET server_id=960 WHERE local_id=2")
+            c.commit(); c.close()
+            bump_msg0()
+            cat_ns, diff_ns, _ = await reader.refresh_catalog(reader._account_key, adapter._catalog.active_since)
+            self.assertEqual(diff_ns, (t_ns,))
+            adapter._catalog = cat_ns
+            _snap_ns, idx_sig_ns, _loc_ns = await reader.scoped_index(reader._account_key, t_ns)
+            self.assertEqual(cat_ns.sessions[t_ns].sig, idx_sig_ns)
+            page_ns = await adapter.read_timeline({"timelineId": t_ns, "since": since_iso})
+            self.assertEqual(page_ns["row"]["unreadCount"], 0)
+
+            # 5) Hydrate disk-sig fallback:
+            # 5a) Reverse race: DB updated in-place BEFORE refresh_catalog runs; read_timeline must succeed
+            #     without throwing unavailable, AND subsequent refresh_catalog still emits diff=(t_ps,).
+            stale_sig = adapter._catalog.sessions[t_ps].sig
+            adapter._scoped_cache.clear()
+            c = sqlite3.connect(plain / "message_0.db")
+            c.execute(f"UPDATE {tbl_for('peer_status')} SET status=5 WHERE local_id=2")
+            c.commit(); c.close()
+            bump_msg0()
+            page_race = await adapter.read_timeline({"timelineId": t_ps, "since": since_iso})
+            self.assertEqual(page_race["row"]["unreadCount"], 1)
+            self.assertEqual([it["content"] for it in page_race["items"]], ["incoming-1", "self-sending"])
+
+            # Subsequent refresh_catalog still detects the change and emits diff=(t_ps,)
+            cat_after_race, diff_after_race, _ = await reader.refresh_catalog(
+                reader._account_key, adapter._catalog.active_since
+            )
+            self.assertEqual(diff_after_race, (t_ps,))
+            self.assertNotEqual(cat_after_race.sessions[t_ps].sig, stale_sig)
+
+            # 5b) Forward race: once catalog has moved on, hydrate_records with genuinely stale expected_sig
+            #     still returns empty records and the current disk revision so caller retries.
+            h8 = tbl_for("peer_status")[4:12]
+            hyd_stale = await reader.hydrate_records(
+                reader._account_key,
+                t_ps,
+                {("message", "msg", f"{h8}:s:501")},
+                expected_sig=stale_sig,
+            )
+            self.assertEqual(hyd_stale.records, ())
+            self.assertEqual(hyd_stale.revision, cat_after_race.sessions[t_ps].sig)
+
+    def test_msg_table_fingerprint_parity_edge_cases(self):
+        import sqlite3, tempfile
+        from pathlib import Path
+        from timeline import wx_reader as wxr
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plain = root / "plain"
+            plain.mkdir(mode=0o700)
+            ddir = root / "wx" / "wxid_self_1" / "db_storage"
+            ddir.mkdir(parents=True)
+            cfg = root / "wechat.json"
+            keys = root / "keys.json"
+            keys.write_text(json.dumps({"wxid": "wxid_self_1", "keys_by_db": {}}), encoding="utf-8")
+            cfg.write_text(json.dumps({
+                "wxid": "wxid_self_1", "selfId": "wxid_self", "wechatDataDir": str(root / "wx"), "dbKeysFile": str(keys),
+            }), encoding="utf-8")
+            reader = wxr.WeChatReader(config_path=cfg, plain_dir=plain)
+
+            con = sqlite3.connect(":memory:")
+            try:
+                con.execute("CREATE TABLE Name2Id(user_name TEXT)")
+                con.executemany("INSERT INTO Name2Id(user_name) VALUES(?)", [("wxid_self",), ("peer",), ("wxid_self",)])
+                name_map = {rid: u for rid, u in con.execute("select rowid, user_name from Name2Id")}
+                self_rids = tuple(rid for rid, u in name_map.items() if u == "wxid_self")
+                self.assertEqual(len(self_rids), 2)
+
+                # Empty table
+                con.execute(
+                    "CREATE TABLE Msg_empty(local_id INTEGER PRIMARY KEY, server_id INT, local_type INT, sort_seq INT, real_sender_id INT, create_time INT, status INT)"
+                )
+                fp_sql_e = reader._msg_table_fingerprint(con, "Msg_empty", self_rids, is_filehelper=False)
+                fp_py_e, *_ = reader._scan_msg_table_state(
+                    con, name_map, "Msg_empty", "peer", "wxid_self", 0, 0, include_voices=False
+                )
+                self.assertEqual(fp_sql_e, fp_py_e)
+
+                # Multi-self-rid + NULLs + out-of-range sort_seq/create_time + high-32-bit local_type
+                con.execute(
+                    "CREATE TABLE Msg_edge(local_id INTEGER PRIMARY KEY, server_id INT, local_type INT, sort_seq INT, real_sender_id INT, create_time INT, status INT)"
+                )
+                con.executemany("INSERT INTO Msg_edge VALUES(?,?,?,?,?,?,?)", [
+                    (1, 901, (2 << 32) | 10002, 500, 1, 1700000500, 2),  # high-32-bit recall -> invalid anchor
+                    (2, 902, 1, SAFE_MAX + 10, 3, 1700000600, 2),        # unsafe sort_seq, valid ts (2nd self_rid)
+                    (3, 903, 1, 300, 3, 10**15, 2),                      # overflow create_time, valid seq
+                    (4, 904, None, None, 1, None, None),                 # NULL fields -> valid seq=0, invalid ts
+                    (5, None, 1, 400, 1, 1700000700, 2),                 # NULL server_id -> invalid anchor
+                    (6, 905, 1, 450, None, 1700000800, 2),               # NULL real_sender_id -> non-self
+                ])
+                fp_sql = reader._msg_table_fingerprint(con, "Msg_edge", self_rids, is_filehelper=False)
+                fp_py, *_ = reader._scan_msg_table_state(
+                    con, name_map, "Msg_edge", "peer", "wxid_self", 0, 0, include_voices=False
+                )
+                self.assertEqual(fp_sql, fp_py)
+                self.assertEqual(fp_sql[5], 300)
+                self.assertEqual(fp_sql[6], 1700000600)
+            finally:
+                con.close()

@@ -63,6 +63,7 @@ _RESERVE = 80
 _IV = 16
 _HDR = b"SQLite format 3\x00"
 _SAFE_MAX = (1 << 53) - 1
+_MAX_EPOCH_SEC = 253402300799
 _IMG_MAGIC = b"\x07\x08V2\x08\x07"
 _CHUNK = 64 * 1024
 _AVATAR_MAX = 512 * 1024
@@ -893,7 +894,10 @@ class WeChatReader:
         # Per-table message fingerprints & tail state (only >= active_since non-self rows)
         self._active_since_sec: int | None = None
         self._shard_file_sigs: dict[str, tuple[int, int]] = {}
-        self._tbl_fingerprints: dict[tuple[str, str], tuple[int, int | None, int | None]] = {}
+        self._tbl_fingerprints: dict[
+            tuple[str, str],
+            tuple[int, int | None, int | None, int | None, int, int | None, int | None],
+        ] = {}
         self._tbl_state: dict[tuple[str, str], tuple[str, int | None, tuple[tuple[int, int | None], ...], int | None, int | None]] = {}
         self._user_tbls: dict[str, set[tuple[str, str]]] = {}
         self._catalog: CatalogState | None = None
@@ -1202,11 +1206,101 @@ class WeChatReader:
         return any(r[1] == "status" for r in con.execute(f"pragma table_info({tbl})"))
 
     def _is_valid_self_anchor(self, base: int, svrid_i: int, status_val: int | None) -> bool:
+        # Keep in sync with the SQL anchor predicate in _msg_table_fingerprint.
         if base in (10000, 10002) or svrid_i == 0:
             return False
         if status_val is not None and status_val == 5:
             return False
         return True
+
+    def _msg_table_fingerprint(
+        self,
+        con: sqlite3.Connection,
+        tbl: str,
+        self_rids: tuple[int, ...],
+        *,
+        is_filehelper: bool,
+    ) -> tuple[int, int | None, int | None, int | None, int, int | None, int | None]:
+        eff_rids = () if is_filehelper else self_rids
+        if not eff_rids:
+            row = con.execute(
+                f"select count(*), max(local_id), max(sort_seq), max(create_time) from {tbl}"
+            ).fetchone()
+            if row is None:
+                return (0, None, None, None, 0, None, None)
+            return (int(row[0] or 0), row[1], row[2], row[3], 0, None, None)
+        has_status = self._table_has_status_col(con, tbl)
+        if len(eff_rids) == 1:
+            self_cond = "real_sender_id = ?"
+            params: tuple[int, ...] = (eff_rids[0],)
+        else:
+            ph = ",".join("?" for _ in eff_rids)
+            self_cond = f"real_sender_id in ({ph})"
+            params = eff_rids
+        status_cond = " and (status is null or status != 5)" if has_status else ""
+        anchor_cond = (
+            f"{self_cond}"
+            f" and coalesce(server_id, 0) != 0"
+            f"{status_cond}"
+            f" and (coalesce(local_type, 0) & 4294967295) not in (10000, 10002)"
+        )
+        row = con.execute(
+            f"select count(*), max(local_id), max(sort_seq), max(create_time), "
+            f"coalesce(sum(case when {self_cond} then 1 else 0 end), 0), "
+            f"max(case when {anchor_cond} and coalesce(sort_seq, 0) between 0 and {_SAFE_MAX} then coalesce(sort_seq, 0) end), "
+            f"max(case when {anchor_cond} and coalesce(create_time, 0) between 1 and {_MAX_EPOCH_SEC} then coalesce(create_time, 0) end) "
+            f"from {tbl}",
+            params * 3,
+        ).fetchone()
+        if row is None:
+            return (0, None, None, None, 0, None, None)
+        return (int(row[0] or 0), row[1], row[2], row[3], int(row[4] or 0), row[5], row[6])
+
+    def _session_disk_sig(
+        self,
+        s_key: SessionKey,
+        session: Session,
+        inv_ok: bool,
+        owner: str,
+        sns_user_sig_map: Mapping[str, str],
+    ) -> str:
+        is_group, username = s_key
+        tbl = "Msg_" + hashlib.md5(username.encode("utf-8")).hexdigest()
+        is_filehelper = username == "filehelper"
+        tbl_fps: list[tuple[str, str, int, int | None, int | None]] = []
+        max_self_seq: int | None = None
+        max_self_ts: int | None = None
+        for rel in self._msg_rels:
+            name = os.path.basename(rel)
+            p = self._plain_dir / name
+            if not p.exists():
+                continue
+            con = self._ro_conn(name)
+            try:
+                has_tbl = con.execute(
+                    "select 1 from sqlite_master where type='table' and name=?", (tbl,)
+                ).fetchone()
+                if not has_tbl:
+                    continue
+                self_rids = (
+                    ()
+                    if is_filehelper
+                    else tuple(
+                        rid for rid, u in con.execute("select rowid, user_name from Name2Id") if _b2s(u) == owner
+                    )
+                )
+                cnt, max_lid, max_seq, _max_ct, _self_cnt, t_self_seq, t_self_ts = self._msg_table_fingerprint(
+                    con, tbl, self_rids, is_filehelper=is_filehelper
+                )
+                tbl_fps.append((name, tbl, cnt, max_lid, max_seq))
+                if t_self_seq is not None and (max_self_seq is None or t_self_seq > max_self_seq):
+                    max_self_seq = t_self_seq
+                if t_self_ts is not None and (max_self_ts is None or t_self_ts > max_self_ts):
+                    max_self_ts = t_self_ts
+            finally:
+                con.close()
+        sns_sig = "" if is_group else sns_user_sig_map.get(username, "")
+        return self._session_sig(s_key, session, inv_ok, owner, tbl_fps, sns_sig, max_self_seq, max_self_ts)
 
     def _scan_msg_table_state(
         self,
@@ -1220,7 +1314,7 @@ class WeChatReader:
         *,
         include_voices: bool,
     ) -> tuple[
-        tuple[int, int | None, int | None],
+        tuple[int, int | None, int | None, int | None, int, int | None, int | None],
         int | None,
         tuple[tuple[int, int | None], ...],
         int | None,
@@ -1230,6 +1324,8 @@ class WeChatReader:
         cnt = 0
         max_lid: int | None = None
         max_seq: int | None = None
+        max_ct_raw: int | None = None
+        self_cnt = 0
         max_ct: int | None = None
         max_self_seq: int | None = None
         max_self_ts: int | None = None
@@ -1247,6 +1343,8 @@ class WeChatReader:
                 max_lid = lid
             if seq is not None and (max_seq is None or seq > max_seq):
                 max_seq = seq
+            if ctime is not None and (max_ct_raw is None or ctime > max_ct_raw):
+                max_ct_raw = ctime
             is_self = name_map.get(sid, "") == owner
             if is_self and is_filehelper:
                 continue
@@ -1258,6 +1356,7 @@ class WeChatReader:
             if max_ct is None or eff_ct > max_ct:
                 max_ct = eff_ct
             if is_self:
+                self_cnt += 1
                 status_i = int(status) if status is not None else None
                 if self._is_valid_self_anchor(base, svrid_i, status_i):
                     if 0 <= seq_i <= _SAFE_MAX and (max_self_seq is None or seq_i > max_self_seq):
@@ -1268,7 +1367,14 @@ class WeChatReader:
                 tail.append((eff_ct, seq_i if 0 <= seq_i <= _SAFE_MAX else None))
             if include_voices and base == 34 and ct_i >= voice_cutoff:
                 recent_voices.append((user, svrid_i, int(lid or 0), ct_i))
-        return (cnt, max_lid, max_seq), max_ct, tuple(tail), max_self_seq, max_self_ts, recent_voices
+        return (
+            (cnt, max_lid, max_seq, max_ct_raw, self_cnt, max_self_seq, max_self_ts),
+            max_ct,
+            tuple(tail),
+            max_self_seq,
+            max_self_ts,
+            recent_voices,
+        )
 
     def _refresh_msg_shards_locked(
         self,
@@ -1349,18 +1455,21 @@ class WeChatReader:
                             dirty_users.add(u)
 
                 name_map: dict[int, str] | None = None
+                self_rids: tuple[int, ...] = ()
                 for tbl in tbls:
                     user = md5_to_user.get(tbl)
                     if not user or user not in session_rows:
                         continue
                     key = (shard_name, tbl)
-                    if not force_full:
-                        row = con.execute(f"select count(*), max(local_id), max(sort_seq) from {tbl}").fetchone()
-                        cur_fp = (int(row[0] or 0), row[1], row[2]) if row is not None else (0, None, None)
-                        if self._tbl_fingerprints.get(key) == cur_fp:
-                            continue
                     if name_map is None:
                         name_map = {rid: _b2s(u) for rid, u in con.execute("select rowid, user_name from Name2Id")}
+                        self_rids = tuple(rid for rid, u in name_map.items() if u == owner)
+                    if not force_full:
+                        cur_fp = self._msg_table_fingerprint(
+                            con, tbl, self_rids, is_filehelper=(user == "filehelper")
+                        )
+                        if self._tbl_fingerprints.get(key) == cur_fp:
+                            continue
                     fp, max_ct, tail, max_s_seq, max_s_ts, voices = self._scan_msg_table_state(
                         con,
                         name_map,
@@ -2508,6 +2617,7 @@ class WeChatReader:
         contacts = self._contacts
         inv_ok = self._inventory_ok
         owner = self._self_id
+        sns_user_sig_map = self._sns_user_sig
         s_key = tid_map.get(tid)
         if s_key is None:
             if inv_ok:
@@ -2520,15 +2630,19 @@ class WeChatReader:
         if expected_sig is not None and catalog is not None and tid in catalog.sessions:
             cur_sig = catalog.sessions[tid].sig
             if cur_sig != expected_sig:
-                return Snapshot(
-                    account_key=account_key,
-                    revision=cur_sig,
-                    owner_id=owner,
-                    sessions=(session,),
-                    records=(),
-                    complete_through={},
-                    inventory_complete=inv_ok,
-                )
+                disk_sig = self._session_disk_sig(s_key, session, inv_ok, owner, sns_user_sig_map)
+                if disk_sig == expected_sig:
+                    cur_sig = disk_sig
+                else:
+                    return Snapshot(
+                        account_key=account_key,
+                        revision=disk_sig,
+                        owner_id=owner,
+                        sessions=(session,),
+                        records=(),
+                        complete_through={},
+                        inventory_complete=inv_ok,
+                    )
         rev = cur_sig or self._revision
         complete_through: dict[ProgressKey, int] = {}
 
