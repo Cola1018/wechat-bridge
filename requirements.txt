@@ -1,0 +1,1 @@
+groupchat-bridge @ git+https://github.com/nia-teams/groupchat-bridge.git

@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wechat-bridge"
+version = "2.0.0"
+description = "Read-only WeChat timeline bridge for Nia Teams GroupChat, built on groupchat-bridge."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = [
+    "groupchat-bridge @ git+https://github.com/nia-teams/groupchat-bridge.git",
+]
+
+[tool.setuptools]
+packages = ["wechat", "timeline"]
